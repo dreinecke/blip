@@ -719,3 +719,86 @@ describe("pending sends (the bubble drawn before the Mac writes the row)", () =>
     expect(out.pending).toEqual([{ chat: "+15550100001", text: "hi", ts: localToday() + " 00:00:00" }]);
   });
 });
+
+describe("loadThread across a person fold", () => {
+  const { effectiveAliasMap } = require("./person-fold.ts") as typeof import("./person-fold.ts");
+  const emptyState = {
+    watermark: "", readMark: "", unreadCounts: {}, unreadOldest: {}, unreadInitialized: true,
+    selfChats: [], readMarks: {}, groups: {}, chatAliases: {}, personAliases: {}, pins: {}, toasted: [],
+  } as never;
+  const foldedState = {
+    ...emptyState,
+    personAliases: { "nad.ashby@example.com": "+353850000000", "353850000000@c.us": "+353850000000" },
+  } as never;
+
+  // One runner per member: the WA jid goes to wa.ts, the ids to imsg.
+  const perChat = (table: Record<string, { status: number; stdout?: string; stderr?: string }>) =>
+    ((cmd: string, argv: string[]) => {
+      const chatArg = argv[argv.indexOf("--chat") + 1] ?? "";
+      const hit = table[chatArg] ?? { status: 0, stdout: "[]" };
+      return { stdout: "", stderr: "", ...hit };
+    }) as never;
+
+  test("members of one person merge into a single ts-sorted timeline with provenance", () => {
+    const runner = perChat({
+      "+353850000000": { status: 0, stdout: JSON.stringify([
+        msg({ ts: "2026-09-15 09:05:00", text: "Sounds good", chat: "+353850000000" }),
+        msg({ ts: "2026-09-15 09:00:00", from_me: true, text: "On my way", chat: "+353850000000" }),
+      ]) },
+      "nad.ashby@example.com": { status: 0, stdout: JSON.stringify([
+        msg({ ts: "2026-09-23 10:30:00", chat: "nad.ashby@example.com", handle: "nad.ashby@example.com", text: "Good morning" }),
+      ]) },
+      "353850000000@c.us": { status: 0, stdout: JSON.stringify([
+        msg({ ts: "2026-07-29 10:02:00", chat: "353850000000@c.us", handle: "353850000000@c.us", service: "WhatsApp", text: "" }),
+      ]) },
+    });
+    const r = loadThread("+353850000000", 40, "2026-09-23", DEFAULT_FORMATS, runner, foldedState);
+    expect(r.ok).toBe(true);
+    expect(r.bubbles.map((b) => b.ts)).toEqual([
+      "2026-07-29 10:02:00", "2026-09-15 09:00:00", "2026-09-15 09:05:00", "2026-09-23 10:30:00",
+    ]);
+    const stamped = r.bubbles.map((b) => `${b.chat}|${b.service}`);
+    expect(stamped).toContain("353850000000@c.us|WhatsApp");
+    expect(stamped).toContain("nad.ashby@example.com|iMessage");
+    expect(stamped).toContain("+353850000000|iMessage");
+  });
+
+  test("one bridge answering is enough — a sleeping Mac does not blank the WhatsApp half", () => {
+    const runner = perChat({
+      "+353850000000": { status: 69 },
+      "nad.ashby@example.com": { status: 69 },
+      "353850000000@c.us": { status: 0, stdout: JSON.stringify([
+        msg({ ts: "2026-07-29 10:02:00", chat: "353850000000@c.us", handle: "353850000000@c.us", service: "WhatsApp" }),
+      ]) },
+    });
+    const r = loadThread("+353850000000", 40, "2026-09-23", DEFAULT_FORMATS, runner, foldedState);
+    expect(r.ok).toBe(true);
+    expect(r.online).toBe(true);
+    expect(r.bubbles).toHaveLength(1);
+  });
+
+  test("every bridge down still reports offline once, not once per member", () => {
+    const calls: string[] = [];
+    const runner = ((cmd: string, argv: string[]) => {
+      calls.push(argv[argv.indexOf("--chat") + 1] ?? "");
+      return { status: 69, stdout: "", stderr: "" };
+    }) as never;
+    const r = loadThread("+353850000000", 40, "2026-09-23", DEFAULT_FORMATS, runner, foldedState);
+    expect(r.ok).toBe(false);
+    expect(r.online).toBe(false);
+    expect(r.error).toBe("Mac unreachable");
+    // The imsg bridge proved dead on the first member; the second imsg id is
+    // skipped (one timeout, not N). WhatsApp is a different bridge and tried.
+    expect(calls).toEqual(["+353850000000", "353850000000@c.us"]);
+  });
+
+  test("groups never expand through the person map", () => {
+    const runner = perChat({
+      "chat123": { status: 0, stdout: JSON.stringify([msg({ ts: "2026-09-01 10:00:00", chat: "chat123" })]) },
+    });
+    const r = loadThread("chat123", 40, "2026-09-23", DEFAULT_FORMATS, runner, foldedState);
+    expect(r.ok).toBe(true);
+    expect(r.bubbles).toHaveLength(1);
+    expect(effectiveAliasMap({}, (foldedState as never as { personAliases: Record<string, string> }).personAliases)["chat123"]).toBeUndefined();
+  });
+});
