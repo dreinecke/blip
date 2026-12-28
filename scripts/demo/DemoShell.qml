@@ -5,17 +5,7 @@ import Quickshell.Wayland
 import qs.Commons
 import qs.Commons as Commons
 
-// Screenshot harness. Renders the REAL BlipView against the fake bridge, in a
-// plain window, with no bar and no second Omarchy shell fighting the live one.
-//
-// It stands in for BarWidget: BlipView asks its host for twelve things, and this
-// supplies all twelve — `threads` from a genuine `bun collector.ts --deep` run,
-// which in the sandbox reaches scripts/demo/fake-imsg instead of a Mac. So the
-// list, the avatars, the bubbles, the link card and the share sheet are all
-// produced by the shipping code paths.
-//
-// Run it with scripts/demo/blip-shots, never by hand: it needs the sandbox
-// HOME, or the collector would read a real chat.db.
+// Invariant: Launch through blip-shots so the collector uses the fixture bridge and a private home.
 ShellRoot {
   id: shell
 
@@ -28,10 +18,7 @@ ShellRoot {
     property string lastError: ""
     property var draftCache: ({})
     readonly property Outbox outbox: Outbox {}
-    // The version, from the same manifest.json the shipped widget reads.
     property string version: ""
-    // Clock and date patterns, as BarWidget would supply them (README defaults);
-    // BLIP_DEMO_TIME_FORMAT etc. override, so a shot can show them configured.
     property string timeFormat: Quickshell.env("BLIP_DEMO_TIME_FORMAT") || "h:mm AP"
     property string dateFormat: Quickshell.env("BLIP_DEMO_DATE_FORMAT") || "MMM d"
     property string dateFormatWithYear: Quickshell.env("BLIP_DEMO_DATE_FORMAT_WITH_YEAR") || "MMM d, yyyy"
@@ -69,17 +56,10 @@ ShellRoot {
     }
   }
 
-  // A layer-shell panel, not a FloatingWindow: Hyprland TILES a floating
-  // window to whatever the layout wants (1253x1375 here), and every shot came
-  // out half empty. A layer surface is exactly the size asked for, at the
-  // position asked for, so `grim -g` frames it identically every run.
+  // Invariant: The screenshot crop requires a fixed layer surface above other panels.
   PanelWindow {
     id: win
     color: "transparent"
-    // OVERLAY, above every panel and desk: a full-screen Infomarchy desk on
-    // the "top" layer sat over this surface and four README screenshots
-    // captured the desktop instead of Blip (2026-09-05). The crop is fixed;
-    // what is under it must be ours.
     WlrLayershell.layer: WlrLayer.Overlay
     WlrLayershell.namespace: "blip-demo"
     exclusionMode: ExclusionMode.Ignore
