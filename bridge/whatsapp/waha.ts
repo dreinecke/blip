@@ -519,18 +519,28 @@ const HISTORY_CHATS_PER_PAGE = 500;
 const HISTORY_MESSAGES_PER_PAGE = 200;
 const CONCURRENT_CHAT_SCANS = 10;
 
-async function* historyPages<T>(load: (offset: number, limit: number) => Promise<T[]>, identity: (row: T) => string, rowsPerPage: number) {
+/**
+ * Hands every page to `visit` until that has seen enough or the history ends, and says whether it got there.
+ * Gateways cap a page below the size asked for, so only a page without new rows is the last one. When that page
+ * holds the newest row again, the gateway ignored the offset, and nobody knows what else there is.
+ */
+async function readHistory<T>(
+  load: (offset: number) => Promise<T[]>,
+  identity: (row: T) => string,
+  visit: (rows: T[]) => boolean | Promise<boolean>,
+): Promise<boolean> {
   const seen = new Set<string>();
+  let newest = "";
   for (let offset = 0; ; ) {
-    const rows = await load(offset, rowsPerPage);
-    if (!rows.length) return;
-    const first = identity(rows[0]!);
-    if (!first) throw new Error("Missing history identity");
-    const gatewayIgnoredOffset = seen.has(first);
-    if (gatewayIgnoredOffset) return;
-    seen.add(first);
-    yield rows;
-    if (rows.length < rowsPerPage) return;
+    const rows = await load(offset);
+    if (!rows.length) return true;
+    const unseen = rows.filter(row => !seen.has(identity(row)));
+    if (await visit(unseen)) return true;
+    const added = unseen.map(identity).filter(Boolean);
+    const movedOn = rows.every(row => identity(row) && identity(row) !== newest);
+    if (!added.length) return movedOn;
+    newest ||= added[0]!;
+    for (const id of added) seen.add(id);
     offset += rows.length;
   }
 }
@@ -542,25 +552,20 @@ async function chatMatches(source: HistorySource, row: WaChatSummary, needles: s
   if (!chat) return {complete: false, matches: []};
   if (isSkippableChat(chat)) return {complete: true, matches: []};
   const hits = new Set<number>();
-  let complete = true;
-  const pages = historyPages(
-    (offset, limit) => source.messages(chat, limit, {offset}),
-    message => String(message.id || ""),
-    HISTORY_MESSAGES_PER_PAGE,
-  );
-  try {
-    for await (const rows of pages) {
-      for (const message of rows) {
-        const body = bodyText(message).toLowerCase();
-        for (const [index, needle] of needles.entries()) {
-          if (body.includes(needle)) hits.add(index);
-        }
+  function search(messages: WaMessage[]) {
+    for (const message of messages) {
+      const body = bodyText(message).toLowerCase();
+      for (const [index, needle] of needles.entries()) {
+        if (body.includes(needle)) hits.add(index);
       }
-      if (hits.size === needles.length) break;
     }
-  } catch {
-    complete = false;
+    return hits.size === needles.length;
   }
+  const complete = await readHistory(
+    offset => source.messages(chat, HISTORY_MESSAGES_PER_PAGE, {offset}),
+    message => String(message.id || ""),
+    search,
+  ).catch(() => false);
   return {complete, matches: [...hits].map(index => ({chat, index}))};
 }
 
@@ -577,11 +582,12 @@ export async function keywordHistory(source: HistorySource, needles: string[], r
   }
   try {
     if (await source.status() !== "WORKING") return {complete: false, matches};
-    const pages = historyPages((offset, limit) => source.overview(limit, offset), chatId, HISTORY_CHATS_PER_PAGE);
-    for await (const rows of pages) {
+    const sawEveryChat = await readHistory(offset => source.overview(HISTORY_CHATS_PER_PAGE, offset), chatId, async rows => {
       for (let start = 0; start < rows.length; start += CONCURRENT_CHAT_SCANS)
         await Promise.all(rows.slice(start, start + CONCURRENT_CHAT_SCANS).map(look));
-    }
+      return false;
+    });
+    if (!sawEveryChat) complete = false;
   } catch {
     complete = false;
   }

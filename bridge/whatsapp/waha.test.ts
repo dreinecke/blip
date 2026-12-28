@@ -476,7 +476,7 @@ describe("keyword history", () => {
     const { keywordHistory } = await import("./waha");
     const bridge = {
       status: async () => "WORKING",
-      overview: async () => [{id: "a@c.us"}, {id: "b@c.us"}],
+      overview: async (_limit: number, offset = 0) => offset ? [] : [{id: "a@c.us"}, {id: "b@c.us"}],
       messages: async (chat: string) => {
         if (chat === "b@c.us") throw Error("offline");
         return [{id: "one", body: "sample"}];
@@ -537,35 +537,74 @@ describe("keyword history", () => {
     }
   });
 
-  test("a page shorter than the one asked for is the last one", async () => {
+  const room = (count: number) => Array.from({length: count}, (_, index) => ({id: "room" + index + "@c.us"}));
+  const talk = (count: number, last = "sample") =>
+    Array.from({length: count}, (_, index) => ({id: String(index), body: index === count - 1 ? last : "other"}));
+
+  test("a page shorter than the one asked for is not the end", async () => {
     const { keywordHistory } = await import("./waha");
+    const chats = room(7);
+    const messages = talk(7);
     const requests: string[] = [];
     const result = await keywordHistory({
       status: async () => "WORKING",
-      overview: async (_limit, offset = 0) => {
-        requests.push("chats " + offset);
-        return offset ? [] : [{id: "a@c.us"}];
-      },
-      messages: async (_chat, _limit, {offset = 0} = {}) => {
+      overview: async (_limit, offset = 0) => { requests.push("chats " + offset); return chats.slice(offset, offset + 3); },
+      messages: async (chat, _limit, {offset = 0} = {}) => {
+        if (chat !== chats[6]!.id) return [];
         requests.push("messages " + offset);
-        return offset ? [] : [{id: "one", body: "other"}];
+        return messages.slice(offset, offset + 3);
       },
-    }, ["sample"]);
-    expect(requests).toEqual(["chats 0", "messages 0"]);
-    expect(result).toEqual({complete: true, matches: []});
+    }, ["sample", "absent"]);
+    expect(result).toEqual({complete: true, matches: [{chat: chats[6]!.id, index: 0}]});
+    expect(requests).toEqual(["chats 0", "chats 3", "chats 6", "messages 0", "messages 3", "messages 6", "messages 7", "chats 7"]);
   });
 
-  test("a gateway that ignores the offset still finishes the scan", async () => {
+  test("a gateway that ignores the offset is never recorded as searched to the end", async () => {
     const { keywordHistory } = await import("./waha");
-    const chats = Array.from({length: 500}, (_, index) => ({id: "room" + index + "@c.us"}));
-    const messages = Array.from({length: 200}, (_, index) => ({id: String(index), body: index === 199 ? "Sample" : "other"}));
+    const chats = room(500);
+    const messages = talk(200);
     const requests = {overview: 0, messages: 0};
+    const looked = {status: async () => "WORKING", overview: async (_limit: number, offset = 0) => chats.slice(offset),
+      messages: async (_chat: string, _limit: number, {offset = 0} = {}) => messages.slice(offset)};
+    const found = chats.map(chat => ({chat: chat.id, index: 0}));
+    const chatsRepeat = {...looked, overview: async () => { requests.overview++; return chats; }};
+    expect(await keywordHistory(chatsRepeat, ["sample", "absent"])).toEqual({complete: false, matches: found});
+    const messagesRepeat = {...looked, messages: async () => { requests.messages++; return messages; }};
+    expect(await keywordHistory(messagesRepeat, ["sample", "absent"])).toEqual({complete: false, matches: found});
+    expect(requests).toEqual({overview: 2, messages: 1000});
+    expect((await keywordHistory(looked, ["sample", "absent"])).complete).toBe(true);
+  });
+
+  test("rows that moved down a page while it was read are neither the end nor a repeated page", async () => {
+    const { keywordHistory } = await import("./waha");
+    const messages = talk(6);
+    const arrivals = [{id: "new1", body: "other"}, {id: "new2", body: "other"}];
+    const shifted = (arrived: number) => [...arrivals.slice(0, arrived), ...messages];
+    const pages = [shifted(0).slice(0, 3), shifted(1).slice(3, 6), shifted(1).slice(6, 9), shifted(2).slice(7, 10)];
     const result = await keywordHistory({
       status: async () => "WORKING",
-      overview: async () => { requests.overview++; return chats; },
-      messages: async (chat) => { requests.messages++; return chat === chats[0]!.id ? messages : messages.slice(0, 199); },
+      overview: async (_limit, offset = 0) => offset ? [] : [{id: "a@c.us"}],
+      messages: async () => pages.shift()!,
     }, ["sample", "absent"]);
-    expect(result).toEqual({complete: true, matches: [{chat: chats[0]!.id, index: 0}]});
-    expect(requests).toEqual({overview: 2, messages: 501});
+    expect(result).toEqual({complete: true, matches: [{chat: "a@c.us", index: 0}]});
+    expect(pages).toEqual([]);
+  });
+
+  test("a message without an id is searched and does not fail its chat", async () => {
+    const { keywordHistory } = await import("./waha");
+    const scan = (messages: object[]) => keywordHistory({
+      status: async () => "WORKING",
+      overview: async (_limit, offset = 0) => offset ? [] : [{id: "a@c.us"}],
+      messages: async (_chat, _limit, {offset = 0} = {}) => messages.slice(offset) as WaMessage[],
+    }, ["sample", "absent"]);
+    const matches = [{chat: "a@c.us", index: 0}];
+    expect(await scan([{body: "sample"}, {id: "one", body: "other"}])).toEqual({complete: true, matches});
+    expect(await scan([{body: "sample"}])).toEqual({complete: false, matches});
+    const capped = [[{id: "one", body: "other"}], [{body: "sample"}], []];
+    expect(await keywordHistory({
+      status: async () => "WORKING",
+      overview: async (_limit, offset = 0) => offset ? [] : [{id: "a@c.us"}],
+      messages: async () => capped.shift()! as WaMessage[],
+    }, ["sample", "absent"])).toEqual({complete: false, matches});
   });
 });
