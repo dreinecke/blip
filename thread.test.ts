@@ -667,7 +667,8 @@ describe("pending sends (the bubble drawn before the Mac writes the row)", () =>
     const r = withPendingSends([landed], twice, today, DEFAULT_FORMATS, now);
     expect(r.bubbles).toHaveLength(2);
     expect(r.bubbles[1]!.pending).toBe(true);
-    expect(r.pending).toEqual([twice[1]]);
+    expect(r.pending).toMatchObject([twice[1]]);
+    expect(withPendingSends([landed], r.pending, today, DEFAULT_FORMATS, now).pending).toHaveLength(1);
   });
 
   test("an identical message from yesterday does not resolve today's send", () => {
@@ -675,6 +676,16 @@ describe("pending sends (the bubble drawn before the Mac writes the row)", () =>
     const r = withPendingSends([old], [send()], today, DEFAULT_FORMATS, now);
     expect(r.bubbles).toHaveLength(2);
     expect(r.bubbles[1]!.pending).toBe(true);
+  });
+
+  test("a delivered row resolves only one duplicate across reloads and reordering", () => {
+    const delivered = (guid: string) => decorate([msg({ guid, from_me: true, text: "ok", ts: send().ts })], today)[0]!;
+    const pair = ["first", "second"].map(localId => send({ text: "ok", localId }));
+    const first = withPendingSends([delivered("one")], pair, today, DEFAULT_FORMATS, now);
+    const again = withPendingSends([real(), delivered("one")], parsePendingSends(JSON.stringify(first.pending)), today, DEFAULT_FORMATS, now);
+    expect(again.pending.map(p => p.localId)).toEqual(["second"]);
+    const both = withPendingSends([delivered("two"), delivered("one")], again.pending, today, DEFAULT_FORMATS, now);
+    expect(both.pending).toEqual([]);
   });
 
   test("a Mac timestamp a little behind the Linux clock still resolves", () => {

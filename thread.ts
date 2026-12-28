@@ -55,6 +55,7 @@ export function linkHost(url: string): string {
 export const GROUP_GAP_MINUTES = 15;
 
 export interface Bubble {
+  messageId?: string;
   ts: string;
   from_me: boolean;
   name: string;
@@ -106,7 +107,15 @@ export interface Bubble {
 
 /** A send in flight: what was typed, where, and when Enter was pressed
  *  (local "YYYY-MM-DD HH:MM:SS"). Lives in BarWidget memory only. */
-export interface PendingSend { chat: string; text: string; ts: string; localId?: string; failed?: boolean; failureReason?: string }
+export interface PendingSend {
+  chat: string;
+  text: string;
+  ts: string;
+  localId?: string;
+  failed?: boolean;
+  failureReason?: string;
+  matchedRows?: string[];
+}
 
 export interface ThreadOutput {
   ok: boolean;
@@ -262,6 +271,7 @@ export function decorate(msgs: ImsgMessage[], today: string, formats = DEFAULT_F
       minutesBetween(m.ts, next.ts) > GROUP_GAP_MINUTES;
 
     out.push({
+      messageId: m.guid || (m.id == null ? undefined : String(m.id)),
       ts: m.ts,
       from_me: m.from_me,
       name: m.name ?? m.handle ?? "",
@@ -403,7 +413,15 @@ export function withPendingSends(bubbles: Bubble[], pending: PendingSend[], toda
     .filter((p) => Number.isFinite(stampMs(p.ts)) && (p.failed === true || now - stampMs(p.ts) <= PENDING_MAX_AGE_MS))
     .sort((a, b) => (a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : 0));
   if (live.length === 0) return { bubbles, pending: [] };
-  const taken = new Set<number>();
+  const taken = new Set(live.flatMap(p => p.matchedRows ?? []));
+  const occurrences = new Map<string, number>();
+  const keys = bubbles.map(b => {
+    if (b.messageId) return JSON.stringify([b.chat, b.messageId]);
+    const key = JSON.stringify([b.chat, b.ts, b.from_me]);
+    const ordinal = occurrences.get(key) ?? 0;
+    occurrences.set(key, ordinal + 1);
+    return JSON.stringify([b.chat, b.ts, ordinal]);
+  });
   const open: PendingSend[] = [];
   for (const p of live) {
     // Invariant: A rejected attempt is not resolved by an older identical message.
@@ -412,11 +430,11 @@ export function withPendingSends(bubbles: Bubble[], pending: PendingSend[], toda
     let hit = -1;
     for (let i = bubbles.length - 1; i >= 0; i--) {
       const b = bubbles[i]!;
-      if (taken.has(i) || !b.from_me || b.retracted || b.pending) continue;
+      if (taken.has(keys[i]!) || !b.from_me || b.retracted || b.pending) continue;
       if (b.text !== want || stampMs(b.ts) < stampMs(p.ts) - PENDING_SKEW_MS) continue;
       hit = i; break;
     }
-    if (hit >= 0) taken.add(hit); else open.push(p);
+    if (hit >= 0) taken.add(keys[hit]!); else open.push(p);
   }
   const out = bubbles.slice();
   for (const p of open) {
@@ -424,7 +442,11 @@ export function withPendingSends(bubbles: Bubble[], pending: PendingSend[], toda
     if (prev && out.length) out[out.length - 1] = prev;
     out.push(bubble);
   }
-  return { bubbles: out, pending: open };
+  const matchedRows = [...taken];
+  return {
+    bubbles: out,
+    pending: open.map(p => p.failed || !matchedRows.length ? p : { ...p, matchedRows }),
+  };
 }
 
 /** `--pending-stdin`: the view's in-flight sends, JSON on stdin (message
