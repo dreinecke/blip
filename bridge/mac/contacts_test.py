@@ -5,11 +5,9 @@ import io
 import json
 import os
 import sqlite3
-import stat
 import subprocess
 import sys
 import tempfile
-import time
 import unittest
 from contextlib import closing, redirect_stdout
 from unittest import mock
@@ -287,17 +285,17 @@ class ContactResolverTests(unittest.TestCase):
                 contacts._cmd_resolve(None)
         run.assert_not_called()
 
-    def test_automation_output_cap_kills_a_producer_before_timeout(self):
-        started = time.monotonic()
+    def test_automation_output_cap_kills_and_reaps_the_producer(self):
         producer = (
-            "import os,time;"
+            "import os,signal;"
             f"os.write(1,b'x'*{contacts.MAX_REPAIR_PROCESS_BYTES + 1});"
-            "time.sleep(10)"
+            "signal.pause()"
         )
-        with self.assertRaisesRegex(RuntimeError, "too much data"):
-            contacts.run_bounded_process([sys.executable, "-c", producer], b"{}")
-        self.assertLess(time.monotonic() - started, 2)
-
+        with mock.patch.object(subprocess.Popen, "kill", autospec=True, side_effect=subprocess.Popen.kill) as kill:
+            with self.assertRaisesRegex(RuntimeError, "too much data"):
+                contacts.run_bounded_process([sys.executable, "-c", producer], b"{}")
+        kill.assert_called()
+        self.assertIsNotNone(kill.call_args.args[0].returncode)
 
 
 class SourceOrderTests(unittest.TestCase):

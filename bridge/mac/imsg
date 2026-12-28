@@ -1126,9 +1126,9 @@ def _search_needles(query: str) -> list[str]:
 
 def keyword_history(con, args):
     phrases = json.load(sys.stdin)
-    if not isinstance(phrases, list) or not all(isinstance(p, str) and len(p.strip()) >= 2 for p in phrases):
+    if not isinstance(phrases, list) or not all(isinstance(phrase, str) and len(phrase.strip()) >= 2 for phrase in phrases):
         sys.exit("error: expected a list of phrases")
-    needles = [p.strip().lower() for p in phrases]
+    needles = [phrase.strip().lower() for phrase in phrases]
     matches = set()
     rows = con.execute(base_select(con) + chat_filter_sql(con, args, already_where=False))
     for row in rows:
@@ -1466,16 +1466,6 @@ def _in_message_store(path: str) -> bool:
     path = os.path.realpath(path)
     roots = (ATTACHMENTS_ROOT, STICKER_ROOT, SENT_ROOT)
     return any(os.path.commonpath([path, r]) == r for r in map(os.path.realpath, roots))
-
-
-def _sniff_image(head: bytes) -> str:
-    if head[:2] == b"\xff\xd8":
-        return "jpeg"
-    if head[:8] == b"\x89PNG\r\n\x1a\n":
-        return "png"
-    if len(head) >= 12 and head[4:8] == b"ftyp":
-        return "heic"
-    return ""
 
 
 def _group_cluster_map(con) -> dict:
