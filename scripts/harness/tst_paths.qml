@@ -8,7 +8,6 @@ Item {
   Component {
     id: screen
     Blip.BlipView {
-      id: pane
       anchors.fill: parent
       surfaceOpen: true
       hostWidget: StubHost {}
@@ -34,7 +33,7 @@ Item {
 
     function worker(script) {
       var processes = Array.from(view.children).concat(Array.from(host.outbox.children))
-      var found = processes.find(p => p.running && p.scriptTail && p.scriptTail() === script)
+      var found = processes.find(process => process.running && process.scriptTail && process.scriptTail() === script)
       verify(found, script)
       found.automatic = false
       return found

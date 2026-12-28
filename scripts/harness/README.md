@@ -2,7 +2,7 @@
 
 Run the Qt Quick tests with `python3 scripts/harness/test-view.py` on a
 machine with the Omarchy shell sources and Qt 6 Quick Test. The runner
-builds a private copy and selects Qt's offscreen platform. Set
+builds a private copy and uses Qt's offscreen platform and software renderer. Set
 `QMLTESTRUNNER` to the Qt 6 executable if the default path differs.
 
 `tst_paths.qml` drives the list, composer and keyboard shortcuts with clicks
@@ -71,20 +71,9 @@ naming the failed assertion.
   pure-QML chrome copied live from `/usr/share/omarchy/shell`)
 - `run.sh` — build, drive, assert
 - `assert.py` — the marker chain + pixel check
-- `Shell.qml`, `StubHost.qml` — the scratch host window and the 16-member
-  stub host BlipView reads
+- `Shell.qml` and `StubHost.qml` supply the window and the mock host.
 - `mocks/` — Quickshell singleton, Process/StdioCollector (canned data),
   Style/Color (the real theme's numbers)
 
-Not covered: `Panel.qml`'s KeyboardPanel wrapper and `BarWidget.qml` — those
-need a scratch Wayland compositor (Quickshell maps no X windows) and remain a
-follow-up if wanted.
-
-## Offscreen interaction tests
-
-Run `python3 scripts/harness/test-view.py` with the Qt 6 Quick Test runner.
-Set `QMLTESTRUNNER` to its path if it lives outside the default Qt 6 directory.
-The tests use the same mock imports in a fresh directory, send keys through
-Qt Test and assert the resulting view state. They need the shell's QML
-components. They run with the offscreen platform and software renderer,
-without a desktop session or an external driver.
+The harness does not exercise `Panel.qml`'s KeyboardPanel wrapper or
+`BarWidget.qml`. Both require a private Wayland compositor.

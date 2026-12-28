@@ -1,12 +1,6 @@
 import QtQuick
 import "blip" as Blip
 
-// C-009 — the host surface BlipView reads (the 16 members inventoried from
-// BlipView.qml), with two fixture WhatsApp threads. WhatsApp-shaped chats keep
-// every send inside the copy (SourceId.mjs routes them to the stubbed wa.ts);
-// iMessage chats would run the Mac's imsg-send, which must never happen here.
-// Numbers are the repo's fiction range (+1 555 010 00xx). Every action lands
-// on stderr as a STUB marker for the driver's answer.
 QtObject {
   id: host
 

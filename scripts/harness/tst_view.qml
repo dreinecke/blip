@@ -158,6 +158,12 @@ Item {
     function test_searchReplyAfterReopeningEmptyField() {
       view.searchFor("old")
       var process = processFor("search.ts")
+      var payload = JSON.parse(process.input)
+      compare(payload.query, "old")
+      compare(payload.threads.length, view.threads.length)
+      compare(payload.threads[0].chat, view.threads[0].chat)
+      compare(payload.threads[0].last_text, view.threads[0].last_text)
+      verify(!process.command.includes("old"))
       view.exitSearch()
       view.startSearch()
       process.finish('{"ok":true,"results":[{"chat":"old"}]}')
@@ -320,16 +326,16 @@ Item {
     }
 
     function test_listLoadsVisiblePhotosAndCanJumpToLastRow() {
-      view.hostWidget.threads = Array.from({length: 300}, function(_, i) {
-        return {chat: "chat" + i, name: "Fixture " + i, last_text: "Preview", unread: 0}
+      view.hostWidget.threads = Array.from({length: 300}, function(_, index) {
+        return {chat: "chat" + index, name: "Fixture " + index, last_text: "Preview", unread: 0}
       })
       verify(waitForRendering(view))
       verify(view.avatarQueue.length + Object.keys(view.avatarFiles).length < 100)
       keyClick(Qt.Key_End)
       compare(view.cursor, 299)
       tryVerify(function() {
-        var y = view.cursorRow.mapToItem(view, 0, 0).y
-        return y >= 0 && y < view.height
+        var rowTop = view.cursorRow.mapToItem(view, 0, 0).y
+        return rowTop >= 0 && rowTop < view.height
       })
       keyClick(Qt.Key_Return)
       compare(view.active.chat, "chat299")
