@@ -13,6 +13,7 @@ Item {
   property int nextId: 0
   readonly property bool busy: sender.job !== null || queue.length > 0
   signal completed(var job, string error)
+  signal draftSent(string chat, string text, string path)
 
   function enqueue(job) {
     job.localId = String(++nextId)

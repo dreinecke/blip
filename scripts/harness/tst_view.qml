@@ -348,6 +348,110 @@ Item {
       compare(processFor("paste.ts").command.slice(2), ["/fixture/file"])
     }
 
+    function draftInTwoWindows(text, path) {
+      view.openThread(fileChat)
+      if (path) view.setDraft(path)
+      view.composeEditor.text = text
+      var other = createTemporaryObject(screen, parent, {hostWidget: view.hostWidget})
+      other.openThread(fileChat)
+      compare(other.composeEditor.text, text)
+      compare(other.draftPath, path)
+      return other
+    }
+
+    function reopen(window) {
+      window.openThread(window.threads[1])
+      window.openThread(fileChat)
+    }
+
+    function test_draftSentInOneWindowLeavesTheOther_data() {
+      return [
+        {tag: "text", text: "words", path: ""},
+        {tag: "file", text: "", path: "/fixture/file"},
+        {tag: "file and caption", text: "caption", path: "/fixture/file"}
+      ]
+    }
+    function test_draftSentInOneWindowLeavesTheOther(draft) {
+      var other = draftInTwoWindows(draft.text, draft.path)
+      view.send()
+      tryCompare(view.outbox, "busy", false)
+      compare(other.composeEditor.text, "")
+      compare(other.draftPath, "")
+      other.send()
+      compare(view.outbox.busy, false)
+      reopen(other)
+      compare(other.composeEditor.text, "")
+      compare(other.draftPath, "")
+    }
+
+    function test_newerDraftInTheOtherWindowStays() {
+      var other = draftInTwoWindows("caption", "/fixture/file")
+      other.composeEditor.text = "caption and more"
+      other.setDraft("/fixture/other")
+      view.send()
+      compare(view.composeEditor.text, "")
+      compare(view.draftPath, "")
+      compare(other.composeEditor.text, "caption and more")
+      compare(other.draftPath, "/fixture/other")
+      reopen(other)
+      compare(other.composeEditor.text, "caption and more")
+      compare(other.draftPath, "/fixture/other")
+    }
+
+    function test_newerDraftOfAnotherVisitStays() {
+      var other = draftInTwoWindows("words", "")
+      other.composeEditor.text = "words and more"
+      other.openThread(other.threads[1])
+      view.send()
+      other.openThread(fileChat)
+      compare(other.composeEditor.text, "words and more")
+    }
+
+    function test_newerDraftOfAnotherVisitOutlivesAFailedSend() {
+      var other = draftInTwoWindows("words", "")
+      other.composeEditor.text = "words and more"
+      other.openThread(other.threads[1])
+      view.send()
+      processFor("--to").finish("", 1, "refused")
+      tryCompare(view.outbox, "busy", false)
+      compare(view.pendingSends[0].failed, true)
+      other.openThread(fileChat)
+      compare(other.composeEditor.text, "words and more")
+    }
+
+    function test_newerCaptionStaysWithoutTheFileThatWent() {
+      var other = draftInTwoWindows("caption", "/fixture/file")
+      other.composeEditor.text = "caption and more"
+      view.send()
+      compare(other.draftPath, "")
+      reopen(other)
+      compare(other.draftPath, "")
+      compare(other.composeEditor.text, "caption and more")
+    }
+
+    function test_olderDraftInTheOtherWindowDoesNotComeBack() {
+      var other = draftInTwoWindows("wor", "")
+      view.composeEditor.text = "words"
+      view.send()
+      reopen(view)
+      compare(view.composeEditor.text, "")
+      reopen(other)
+      compare(other.composeEditor.text, "")
+    }
+
+    function test_draftSentInOneConversationLeavesOthersAlone() {
+      var other = createTemporaryObject(screen, parent, {hostWidget: view.hostWidget})
+      other.openThread(other.threads[0])
+      other.composeEditor.text = "words"
+      view.openThread(fileChat)
+      view.composeEditor.text = "words"
+      view.send()
+      compare(other.composeEditor.text, "words")
+      reopen(other)
+      other.openThread(other.threads[0])
+      compare(other.composeEditor.text, "words")
+    }
+
     function test_unsentFileWaitsWithItsCaption_data() {
       return [{tag: "another conversation"}, {tag: "window closed", closes: true}]
     }

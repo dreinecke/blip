@@ -1441,8 +1441,7 @@ FocusScope {
         .concat(/^(SMS|RCS)$/i.test(String(root.active.service || "")) ? ["--service", String(root.active.service).toUpperCase()] : [])
       outbox.enqueue({file: true, chat: String(root.active.chat), command: command,
                       text: trimmed !== "" ? text : "", path: draftPath})
-      clearDraft()
-      composeField.text = ""
+      releaseDraft(String(root.active.chat), text, draftPath)
       return
     }
 
@@ -1469,8 +1468,16 @@ FocusScope {
     root.reloadTries = 0
     root.bubbles = root.appendPendingBubble(root.bubbles, text, stamp, localId)
     root.pinToBottom = true
-    composeField.text = ""
+    releaseDraft(chat, text, "")
     note = ""
+  }
+
+  /** Every window that shows what was sent lets go of it. A draft that another window changed since then stays. */
+  function releaseDraft(chat, text, path) {
+    var latest = drafts[chat]
+    if (fileDrafts[chat] === path) delete fileDrafts[chat]
+    outbox.draftSent(chat, text, path)
+    if (latest && latest !== text) drafts[chat] = latest
   }
 
   /** Local wall clock as a chat.db-style stamp; the pending bubble's ts. */
@@ -1499,7 +1506,7 @@ FocusScope {
     if (!bubbles.some(bubble => bubble.localId === job.localId))
       bubbles = appendPendingBubble(bubbles, job.text, job.stamp, job.localId)
     bubbles = SendState.markSendFailed(bubbles, job.localId, reason)
-    if (job.owner === root && composeField.text === "") composeField.text = job.text
+    if (job.owner === root && composeField.text === "" && !drafts[job.chat]) composeField.text = job.text
   }
 
   function sendFileAgain(file) {
@@ -1512,6 +1519,11 @@ FocusScope {
 
   Connections {
     target: root.outbox
+    function onDraftSent(chat, text, path) {
+      if (!root.active || String(root.active.chat) !== chat) return
+      if (composeField.text === text) composeField.text = ""
+      if (path !== "" && root.draftPath === path) root.showAttachment("")
+    }
     function onCompleted(job, error) {
       if (!root.inThread || String(root.active.chat) !== job.chat) return
       if (job.file && root.note === "sending…") root.note = ""

@@ -87,7 +87,7 @@ describe("QML safety invariants", () => {
     expect(outbox).toContain("outbox.completed(sent, reason)");
     // Invariant: the field clears as Enter is pressed; a failure puts the words back
     // only when nothing newer has been typed
-    expect(panel).toContain('if (job.owner === root && composeField.text === "") composeField.text = job.text');
+    expect(panel).toContain('if (job.owner === root && composeField.text === "" && !drafts[job.chat]) composeField.text = job.text');
   });
 
   test("a send shows its bubble at once and reloads carry the in-flight ledger on stdin", () => {
