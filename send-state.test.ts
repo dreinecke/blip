@@ -29,6 +29,22 @@ test("failure reasons are bounded plain display text", () => {
 });
 
 
+test("a complete snapshot advances the read mark only through delivered rows", async () => {
+  const source = await import("./send-state");
+  const runtime = await import("./SendState.mjs");
+  const rows = [
+    {ts: "2026-09-09 12:00:03", pending: true},
+    {ts: "2026-09-09 12:00:02"},
+    {ts: "2026-09-09 12:00:01"},
+  ];
+  for (const module of [source, runtime]) {
+    expect(module.seenThrough(rows, false)).toBe("2026-09-09 12:00:02");
+    expect(module.seenThrough(rows, true)).toBe("");
+    expect(module.seenThrough(rows.slice(0, 1), false)).toBe("");
+    expect(module.seenThrough([], false)).toBe("");
+  }
+});
+
 test("the deployed QML module agrees with the TypeScript state reducer", async () => {
   const runtime = await import("./SendState.mjs");
   const items = [{localId: "1"}, {localId: "2"}];

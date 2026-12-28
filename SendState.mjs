@@ -1,4 +1,17 @@
 // send-state.ts
+function seenThrough(rows, partial) {
+  if (partial)
+    return "";
+  let latest = "";
+  for (const row of rows) {
+    if (row.pending === true)
+      continue;
+    const timestamp = String(row.ts || "");
+    if (timestamp > latest)
+      latest = timestamp;
+  }
+  return latest;
+}
 function deliveryKeys(rows) {
   const occurrences = new Map;
   return rows.map((row) => {
@@ -25,5 +38,6 @@ function markSendFailed(items, id, reason, fallback) {
 export {
   deliveryKeys,
   markSendFailed,
-  priorDeliveries
+  priorDeliveries,
+  seenThrough
 };

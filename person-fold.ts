@@ -24,7 +24,7 @@
  * two different merged records folds nothing — the Mac's own conflict rule.
  */
 
-import { isGroupChat, isWhatsAppChat, sourceFor } from "./source-id.ts";
+import { isGroupChat, sourceFor } from "./source-id.ts";
 import type { RawContact } from "./contacts-dump.ts";
 
 /** Distinct calling codes from bridge/mac/calling_codes.py (which says to

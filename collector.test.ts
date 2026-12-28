@@ -17,7 +17,6 @@ import {
   fetchGroups,
   groupName,
   dedupeSelfEcho,
-  mergeTapbacks,
   isGroupChat,
   displayName,
   messagePreview,

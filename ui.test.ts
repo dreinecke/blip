@@ -99,7 +99,7 @@ describe("QML safety invariants", () => {
     expect(outbox).toContain("SendState.markSendFailed(outbox.pending, sent.localId, reason,");
     expect(panel).toContain('modelData.pending === true ? "Sending…"');
     // Invariant: the read watermark never takes a pending bubble's local-clock stamp
-    expect(panel).toContain("if (list[k].pending === true) continue");
+    expect(qmlFunction("applySnapshot")).toContain("SendState.seenThrough(rows, snapshot.partial === true)");
   });
 
   test("message text leaves this machine on stdin, never in argv (audit #4)", () => {
@@ -174,8 +174,8 @@ describe("QML safety invariants", () => {
 
   test("share sheet: right-click a link, URL on stdin, never argv", () => {
     expect(panel).toContain("function openShare(u, auto)");
-    expect(panel).toContain("qrProc.startWithInput(u)");
-    expect(panel).toContain("sendShareProc.startWithInput(u)");
+    expect(panel).toContain("qrProc.startWithInput(url)");
+    expect(panel).toContain("sendShareProc.startWithInput(url)");
     expect(panel).toContain('localsend --headless send "$2"');
     expect(panel).toContain('onTapped: root.openShare(String(linkCard.link.url || ""))');
     expect(panel).toContain('if (shareUrl !== "") { closeShare(); return true }');
@@ -244,10 +244,11 @@ describe("QML safety invariants", () => {
   test("read marks are queued and only applied after a successful load", () => {
     expect(widget).toContain("property var refreshQueue: []");
     expect(widget).not.toContain("property var queued: null");
-    const success = panel.indexOf("if (d.ok === true)");
-    const mark = panel.indexOf("markRead(root.threadRunningChat, seen)");
-    expect(success).toBeGreaterThan(-1);
-    expect(mark).toBeGreaterThan(success);
+    const snapshot = qmlFunction("applySnapshot");
+    expect(snapshot).toMatch(/if \(snapshot.ok !== true\) \{[^}]*return/);
+    const ready = snapshot.indexOf('setThreadState("ready", seen)');
+    expect(ready).toBeGreaterThan(-1);
+    expect(snapshot.indexOf("markRead(threadRunningChat, seen)")).toBeGreaterThan(ready);
   });
 
   test("app window routes n, slash, digits, and Esc through catch helpers", () => {
@@ -290,8 +291,8 @@ describe("QML safety invariants", () => {
     expect(panel).toContain("function scheduleSearch");
     expect(panel).toContain("function conversationHits");
     expect(panel).toContain("id: searchWatch");
-    expect(panel).toContain("function threadIdentitiesJson");
-    expect(panel).toContain("searchProc.startWithInput(JSON.stringify({ query: q, threads: JSON.parse(threadIdentitiesJson()) }))");
+    expect(panel).toContain("function searchThreads");
+    expect(panel).toContain("searchProc.startWithInput(JSON.stringify({ query: query, threads: searchThreads() }))");
     expect(panel).toContain("onAccepted: root.acceptSearchField()");
   });
 
@@ -496,11 +497,8 @@ describe("QML safety invariants", () => {
   });
 
   test("a peeked thread is not read until the reader commits", () => {
-    // Invariant: Three read paths, all gated on `peeking`: the two post-load marks in
-    // BlipView and readingSurface() in BarWidget (what the collector is told
-    // is being read). Focus entering the compose field is the commit.
     expect(qmlFunction("markRead")).toContain("if (hostWidget && readActive && !peeking) hostWidget.markThreadRead(chat, seen)");
-    expect(panel.split("root.markRead(root.threadRunningChat, seen)").length - 1).toBe(2);
+    expect(qmlFunction("applySnapshot").match(/markRead\(threadRunningChat, seen\)/g)).toHaveLength(1);
     expect(panel).not.toContain("root.hostWidget.markThreadRead(");
     expect(panel).toContain("onActiveFocusChanged: if (activeFocus) root.commitPeek()");
     expect(qmlFunction("commitPeek")).toContain("if (inThread) markRead(String(active.chat), seenTs)");
@@ -751,7 +749,7 @@ test("the poller skips an empty snapshot and preserves a newer unread", () => {
 
 test("reads require a rendered snapshot and carry its own timestamp", () => {
   expect(panel).toContain('readonly property bool rendered: threadState === "ready"');
-  expect(panel).toContain("root.markRead(root.threadRunningChat, seen)");   // through the peek gate, same `seen`
+  expect(panel).toContain("markRead(threadRunningChat, seen)");
   expect(widget).toContain("s.rendered === true");
   expect(widget).toContain('return s ? String(s.seenTs || "") : ""');
   expect(widget).toContain("function markThreadRead(chat, seen)");
@@ -781,7 +779,7 @@ test("share-sheet Escape, search generations, bounded sender labels", () => {
 // Invariant: A search query is message text the moment a sentence is pasted in.
 test("search queries never ride argv", () => {
   expect(panel).toContain('["bun", root.searchScript, "--stdin", "40"]');
-  expect(panel).toContain("searchProc.startWithInput(JSON.stringify({ query: q, threads:");
+  expect(panel).toContain("searchProc.startWithInput(JSON.stringify({ query: query, threads:");
 });
 
 // Invariant: The pinned avatar sits in a ColumnLayout, which sizes it from Layout hints;

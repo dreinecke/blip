@@ -25,9 +25,9 @@ Item {
   }
 
   function reconcile(chat, remaining) {
-    var before = pending.filter(p => p.chat === chat)
+    var before = pending.filter(send => send.chat === chat)
     if (JSON.stringify(before) === JSON.stringify(remaining)) return
-    pending = pending.filter(p => p.chat !== chat).concat(remaining)
+    pending = pending.filter(send => send.chat !== chat).concat(remaining)
     revision++
   }
 
@@ -59,19 +59,20 @@ Item {
           if (result.ok === true) sender.error = ""
           else if (result.online === false) sender.error = "not sent — Mac unreachable"
           else if (result.error) sender.error = String(result.error)
-        } catch (e) { sender.error = "file send failed" }
+        } catch (parseError) { sender.error = "file send failed" }
       }
+    }
+    function failureReason(sent, code, status) {
+      if (code === 0 && status === 0) return sent.file ? error : ""
+      if (code === -1) return "Could not start sender"
+      if (code === 69 || code === 255) return "not sent — Mac unreachable"
+      return error || "Send failed (exit " + code + ")"
     }
     onJobFinished: function(code, status) {
       var sent = job
       if (!sent) return
       job = null
-      var reason = sent.file ? error : ""
-      if (code !== 0 || status !== 0) {
-        if (code === -1) reason = "Could not start sender"
-        else if (code === 69 || code === 255) reason = "not sent — Mac unreachable"
-        else reason = error || "Send failed (exit " + code + ")"
-      }
+      var reason = failureReason(sent, code, status)
       if (reason && !sent.file) {
         outbox.pending = SendState.markSendFailed(outbox.pending, sent.localId, reason,
           {chat: sent.chat, localId: sent.localId, text: sent.text, ts: sent.stamp})

@@ -1,5 +1,5 @@
 import {test,expect} from 'bun:test';
-import {mkdtempSync,rmSync,mkdirSync,symlinkSync,readdirSync,readFileSync,statSync,writeFileSync,utimesSync} from 'node:fs';
+import {mkdtempSync,rmSync,symlinkSync,readdirSync,readFileSync,statSync,writeFileSync,utimesSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,basename,dirname} from 'node:path';
 import {fileURLToPath} from 'node:url';

@@ -30,7 +30,6 @@ import {
   readdirSync,
   renameSync,
   lstatSync,
-  statSync,
   unlinkSync,
   utimesSync,
   writeSync,

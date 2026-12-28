@@ -683,7 +683,7 @@ describe("pending sends (the bubble drawn before the Mac writes the row)", () =>
     const pair = ["first", "second"].map(localId => send({ text: "ok", localId }));
     const first = withPendingSends([delivered("one")], pair, today, DEFAULT_FORMATS, now);
     const again = withPendingSends([real(), delivered("one")], parsePendingSends(JSON.stringify(first.pending)), today, DEFAULT_FORMATS, now);
-    expect(again.pending.map(p => p.localId)).toEqual(["second"]);
+    expect(again.pending.map(send => send.localId)).toEqual(["second"]);
     const both = withPendingSends([delivered("two"), delivered("one")], again.pending, today, DEFAULT_FORMATS, now);
     expect(both.pending).toEqual([]);
   });

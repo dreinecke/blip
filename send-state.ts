@@ -15,6 +15,17 @@ interface Delivery {
   pending?: boolean;
 }
 
+export function seenThrough(rows: Pick<Delivery, "pending" | "ts">[], partial: boolean): string {
+  if (partial) return "";
+  let latest = "";
+  for (const row of rows) {
+    if (row.pending === true) continue;
+    const timestamp = String(row.ts || "");
+    if (timestamp > latest) latest = timestamp;
+  }
+  return latest;
+}
+
 export function deliveryKeys(rows: Delivery[]): string[] {
   const occurrences = new Map<string, number>();
   return rows.map(row => {

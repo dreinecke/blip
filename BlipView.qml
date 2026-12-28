@@ -293,15 +293,15 @@ FocusScope {
     shareIndex = (shareIndex + d + n) % n
     showShareUrl(shareUrls[shareIndex])
   }
-  function showShareUrl(u) {
-    shareUrl = u
+  function showShareUrl(url) {
+    shareUrl = url
     shareQr = ""
     if (qrProc.running) return
-    qrProc.url = u
+    qrProc.url = url
     var out = shareDir + "/qr-" + Date.now() + "-" + (++qrProc.sequence) + ".png"
     qrProc.outFile = out
     qrProc.command = ["sh", "-c", 'mkdir -p "$1" && chmod 700 "$1" && umask 077 && exec qrencode -o "$2" -s 6 -m 2 -l M', "blip", shareDir, out]
-    qrProc.startWithInput(u)
+    qrProc.startWithInput(url)
   }
   function closeShare() { shareUrl = ""; shareQr = ""; shareUrls = [] }
   /** First http(s) URL in a string, or "" — mirrors collector.firstUrl. */
@@ -359,10 +359,11 @@ FocusScope {
    *  text lands in a temp .txt and LocalSend's device picker takes it from
    *  there (the official headless CLI sends files, not text). */
   function shareSend() {
-    var u = shareUrl; closeShare()
+    var url = shareUrl
+    closeShare()
     var f = shareDir + "/share-" + Date.now() + ".txt"
     sendShareProc.command = ["sh", "-c", 'mkdir -p "$1" && chmod 700 "$1" && umask 077 && cat > "$2" && exec systemd-run --user --quiet --collect localsend --headless send "$2"', "blip", shareDir, f]
-    sendShareProc.startWithInput(u)
+    sendShareProc.startWithInput(url)
     note = "sent to LocalSend"
     noteTimer.restart()
   }
@@ -424,7 +425,7 @@ FocusScope {
     if (bubbleSlots.count > bubbles.length)
       bubbleSlots.remove(bubbles.length, bubbleSlots.count - bubbles.length)
     var extra = []
-    for (var i = bubbleSlots.count; i < bubbles.length; i++) extra.push({row: i})
+    for (var index = bubbleSlots.count; index < bubbles.length; index++) extra.push({row: index})
     if (extra.length) bubbleSlots.append(extra)
   }
   property bool pinToBottom: false   // scroll to the newest bubble once layout settles
@@ -514,10 +515,7 @@ FocusScope {
     return /^\+?[0-9]{5,}$/.test(c) || c.indexOf("@") > 0
   }
 
-  // Invariant: Unsent compose text per chat id. It lives on the host (BarWidget.draftCache)
-  // so the panel and the app window share it, and in memory only: message text
-  // never lands on disk. Written in place: nothing binds to the map, so there
-  // is no copy to make and no change to signal.
+  // Invariant: The service shares drafts between surfaces. Message text stays in memory.
   readonly property var drafts: hostWidget ? hostWidget.draftCache : ({})
 
   function setThreadState(state, seen, error) {
@@ -556,7 +554,8 @@ FocusScope {
   /** Back to the list view, scrolled to top — the host calls this on open. */
   function resetToList() {
     clearThread()
-    cancelSearches()
+    cancelMessageSearch()
+    cancelContactSearch()
     if (contactReview.opened) contactReview.close()
     cursor = -1
     composeField.text = ""
@@ -643,7 +642,7 @@ FocusScope {
     threadRunningChat = pendingThreadChat
     pendingThreadChat = ""
     root.threadPendingRevision = root.pendingRevision
-    var pending = root.pendingSends.filter(function(p) { return p.chat === threadRunningChat })
+    var pending = root.pendingSends.filter(send => send.chat === threadRunningChat)
     threadProc.command = ["bun", root.threadScript, threadRunningChat, "80",
                           "--time-format", root.timeFormat,
                           "--date-format", root.dateFormat,
@@ -658,10 +657,6 @@ FocusScope {
     }
   }
 
-  /** IPC test hook: drive the exact user send path minus the keyboard.
-   *  Keystroke injection (wtype) proved non-deterministic — a virtual
-   *  keyboard's events can land on whatever surface Hyprland favors. */
-  /** Clear every badge/dot locally. Read state never goes back to iMessage. */
   /** Move the conversation by dy pixels — the wheel and the keys share this,
    *  so the bottom-stick (which gates the deferred push reload) behaves the
    *  same whichever way the reader moves. */
@@ -1245,10 +1240,10 @@ FocusScope {
     }
     return out
   }
-  function scheduleSearch(query) {
-    var q = query === undefined ? searchFieldQuery() : query
-    searchWatch.lastQ = q
-    if (q === "") {
+  function scheduleSearch(input) {
+    var query = input === undefined ? searchFieldQuery() : input
+    searchWatch.lastQ = query
+    if (query === "") {
       searchTimer.stop()
       searchSeq++                       // same rule as the contact search (Astra A#5)
       searchResults = []
@@ -1260,7 +1255,7 @@ FocusScope {
     searching = true
     searchSeq++
     searchQueryRan = ""
-    searchResults = conversationHits(q)
+    searchResults = conversationHits(query)
     searchCursor = 0
     searchNote = searchResults.length === 0 ? "searching…" : ""
     searchTimer.restart()
@@ -1291,42 +1286,27 @@ FocusScope {
     searchPending = ""
     searchTimer.stop()
   }
-  function cancelSearches() {
-    cancelMessageSearch()
-    cancelContactSearch()
-  }
-  function threadIdentitiesJson() {
-    var out = []
-    for (var i = 0; i < threads.length; i++) {
-      var t = threads[i]
-      out.push({
-        chat: t.chat, name: t.name, handle: t.handle, service: t.service,
-        last_ts: t.last_ts, last_from_me: t.last_from_me, last_text: t.last_text
-      })
-    }
-    return JSON.stringify(out)
+  function searchThreads() {
+    return threads.map(thread => ({
+      chat: thread.chat, name: thread.name, handle: thread.handle, service: thread.service,
+      last_ts: thread.last_ts, last_from_me: thread.last_from_me, last_text: thread.last_text
+    }))
   }
   function runSearch() {
-    var q = searchFieldQuery()
-    if (q === "") return
-    if (searchProc.running) { searchSeq++; searchPending = q; return }
+    var query = searchFieldQuery()
+    if (query === "") return
     searchSeq++
-    searchQueryRan = q
+    if (searchProc.running) { searchPending = query; return }
+    searchQueryRan = query
     if (searchResults.length === 0) searchNote = "searching…"
     // Invariant: The query is message text once a sentence is pasted in: it rides the
     // same stdin payload as the sidebar identities, never argv (Astra B#2).
     searchProc.command = ["bun", root.searchScript, "--stdin", "40"]
     searchProc.seq = searchSeq
-    searchProc.startWithInput(JSON.stringify({ query: q, threads: JSON.parse(threadIdentitiesJson()) }))
+    searchProc.startWithInput(JSON.stringify({ query: query, threads: searchThreads() }))
   }
 
-  /** Push ping while this conversation is open: reload its bubbles now,
-   *  without waiting for the collector round-trip. Cheap when nothing
-   *  changed; the thread loader already serializes concurrent requests. */
-  // Invariant: A reload REBUILDS every bubble and (when pinned) yanks the view to the
-  // bottom — doing that on every push ping made reading history impossible
-  // (Fred: "FIX SCROLLING!"). While the user is scrolled up, defer; the
-  // reload fires the moment they return to the bottom.
+  // Invariant: A push reload pins the view to the bottom. Defer it while the reader is in history.
   property bool pushPending: false
   function pushReload() {
     if (!inThread || !surfaceOpen) return
@@ -1503,7 +1483,7 @@ FocusScope {
   }
 
   function showSendFailure(job, reason) {
-    if (!bubbles.some(b => b.localId === job.localId))
+    if (!bubbles.some(bubble => bubble.localId === job.localId))
       bubbles = appendPendingBubble(bubbles, job.text, job.stamp, job.localId)
     bubbles = SendState.markSendFailed(bubbles, job.localId, reason)
     if (job.owner === root && composeField.text === "") composeField.text = job.text
@@ -1556,14 +1536,14 @@ FocusScope {
     }
   }
   Timer { id: copyFeedbackTimer; interval: 2200; onTriggered: root.copyFeedback = "" }
-  function copyText(t) {
-    if (t === "") return
+  function copyText(text) {
+    if (text === "") return
     // Invariant: stdin, not argv: message text can be long and can start with "-".
     copyFeedback = ""
     copyFeedbackTimer.stop()
     copyTimeout.restart()
     copyProc.command = ["/usr/bin/wl-copy"]
-    copyProc.startWithInput(t)
+    copyProc.startWithInput(text)
   }
   Timer { id: noteTimer; interval: 1500; onTriggered: if (root.note === "copied" || root.note === "sent to LocalSend") root.note = "" }
 
@@ -1587,70 +1567,56 @@ FocusScope {
     return Qt.formatDate(at, date)
   }
 
+  function reconcilePending(chat, remaining) {
+    if (!Array.isArray(remaining)) return
+    outbox.reconcile(chat, remaining)
+    if (reloadTries >= 8 || !remaining.some(send => send.failed !== true)) {
+      reloadTries = 0
+      return
+    }
+    reloadTries++
+    reloadChat = chat
+    reloadTimer.restart()
+  }
+
+  function applySnapshot(snapshot) {
+    if (snapshot.ok !== true) {
+      setThreadState("failed", "", String(snapshot.error || "could not load this thread"))
+      return
+    }
+    var rows = Array.isArray(snapshot.bubbles) ? snapshot.bubbles : []
+    var serialized = JSON.stringify(rows)
+    var seen = SendState.seenThrough(rows, snapshot.partial === true)
+    reconcilePending(threadRunningChat, snapshot.pending)
+
+    var changed = serialized !== bubblesJson
+    if (changed) {
+      bubblesJson = serialized
+      bubbles = rows
+    }
+    setThreadState("ready", seen)
+    if (changed) {
+      pinToBottom = firstLoad || flick.stick
+      firstLoad = false
+      Qt.callLater(autoFetchImages)
+    }
+    markRead(threadRunningChat, seen)
+  }
+
   InputProcess {
     id: threadProc
     stdout: StdioCollector {
       onStreamFinished: {
-        // Invariant: `opened` matters: a load finishing after the panel closed must not
-        // render into a hidden view or mark the thread read unseen.
         var belongsHere = root.surfaceOpen && root.inThread && String(root.active.chat) === root.threadRunningChat
         if (!belongsHere) return
-        // Invariant: A send or failure happened after this request took its snapshot.
-        // Keep the current bubbles and request a fresh snapshot on exit.
+        // Invariant: A send or failure after the request invalidates its snapshot.
         if (root.threadPendingRevision !== root.pendingRevision) {
           root.requestThreadLoad(root.threadRunningChat)
           return
         }
         try {
-          var d = JSON.parse(text.trim())
-          if (d.ok === true) {
-            var list = Array.isArray(d.bubbles) ? d.bubbles : []
-            var j = JSON.stringify(list)
-            // Invariant: What the eye can now see: the newest ts in THIS snapshot — of
-            // real rows; a pending bubble carries this machine's clock.
-            var seen = ""
-            for (var k = 0; k < list.length; k++) {
-              if (list[k].pending === true) continue
-              var ts = String(list[k].ts || ""); if (ts > seen) seen = ts
-            }
-            if (d.partial === true) seen = ""
-            // Invariant: thread.ts hands back the sends it is still waiting on for this
-            // chat; keep asking for a few seconds, then leave it to the next
-            // ordinary reload (the bubble stays up either way).
-            if (Array.isArray(d.pending)) {
-              var chat = root.threadRunningChat
-              root.outbox.reconcile(chat, d.pending)
-              if (d.pending.some(function(p) { return p.failed !== true }) && root.reloadTries < 8) {
-                root.reloadTries++
-                root.reloadChat = chat
-                reloadTimer.restart()
-              } else {
-                root.reloadTries = 0
-              }
-            }
-            if (j === root.bubblesJson) {
-              // Performance: Nothing changed — do NOT rebuild the Repeater (a rebuild
-              // resets scroll and re-decodes every image). Push pings mostly
-              // produce identical content; this makes them free.
-              root.setThreadState("ready", seen)
-              root.markRead(root.threadRunningChat, seen)
-              return
-            }
-            root.bubblesJson = j
-            root.bubbles = list
-            root.setThreadState("ready", seen)
-            // Invariant: Pin only on the thread's FIRST load or when the user was
-            // already at the bottom — never while they read history.
-            root.pinToBottom = root.firstLoad || flick.stick
-            root.firstLoad = false
-            Qt.callLater(root.autoFetchImages)
-            // Invariant: A dot means "looked at", so clear it only after content loaded —
-            // and only through what loaded, never the sidebar's newer ts.
-            root.markRead(root.threadRunningChat, seen)
-          } else {
-            root.setThreadState("failed", "", String(d.error || "could not load this thread"))
-          }
-        } catch (e) {
+          root.applySnapshot(JSON.parse(text.trim()))
+        } catch (error) {
           root.setThreadState("failed", "", "could not load this thread")
         }
       }
