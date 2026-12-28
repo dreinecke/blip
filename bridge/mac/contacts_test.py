@@ -265,6 +265,20 @@ class SourceOrderTests(unittest.TestCase):
 
 
 class ContactDetailsTests(unittest.TestCase):
+    def test_selected_card_keeps_its_source_when_another_card_has_a_photo(self):
+        records = [
+            dict(name="Fixture", uid="one", source="a", sourceName="First", modified=1, photo=False),
+            dict(name="Fixture", uid="two", source="b", sourceName="Second", modified=2, photo=True),
+        ]
+        handle = "+15551234567"
+        key = contacts.normalize_resolve_handle(handle)[1]
+        with mock.patch.object(contacts, "matching_records", return_value=(handle, key, records)), \
+             mock.patch.object(contacts, "active_record_uids", return_value={"one", "two"}):
+            token = contacts.card_token(key, "a", "one")
+            _, _, candidate, record, number, account = contacts.selected_card(handle, token)
+        self.assertEqual((record["uid"], number, account), ("one", 1, 1))
+        self.assertEqual(candidate["cards"][number - 1]["sourceName"], "First")
+
     def test_details_resolves_exact_card_and_returns_fields(self):
         token = "sha256:" + "a" * 64
         fields = [{"key": "firstName", "label": "", "value": "Example"}]

@@ -36,6 +36,7 @@ FocusScope {
   }
   function review(thread) {
     if (busy) return
+    selectedCard = null
     var data = metadata(thread)
     var people = Array.isArray(thread.participants) ? thread.participants.slice(0, 64) : []
     data.participants = people.map(function(person) {

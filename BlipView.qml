@@ -554,7 +554,7 @@ FocusScope {
   /** Back to the list view, scrolled to top — the host calls this on open. */
   function resetToList() {
     clearThread()
-    contactReview.opened = false
+    if (contactReview.opened) contactReview.close()
     cursor = -1
     composeField.text = ""
     searching = false

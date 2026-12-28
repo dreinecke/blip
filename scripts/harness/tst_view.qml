@@ -64,8 +64,10 @@ Item {
       verify(view.avatarQueue.length + Object.keys(view.avatarFiles).length < 100)
       keyClick(Qt.Key_End)
       compare(view.cursor, 299)
-      verify(waitForRendering(view))
-      verify(view.cursorRow.mapToItem(view, 0, 0).y < view.height)
+      tryVerify(function() {
+        var y = view.cursorRow.mapToItem(view, 0, 0).y
+        return y >= 0 && y < view.height
+      })
       keyClick(Qt.Key_Return)
       compare(view.active.chat, "chat299")
     }
@@ -110,6 +112,18 @@ Item {
       keyClick(Qt.Key_F)
       keyClick(Qt.Key_Escape)
       tryVerify(function() { return view.cursorRow && view.cursorRow.modelData.chat === chat })
+    }
+
+    function test_resetClosesContactDetails() {
+      var review = Array.from(view.children).find(child => typeof child.review === "function")
+      verify(review)
+      review.opened = true
+      review.selectedCard = {handle: "+15551234567", token: "fixture", name: "Fixture"}
+      view.resetToList()
+      compare(review.selectedCard, null)
+      review.review(view.threads[1])
+      verify(review.opened)
+      compare(review.selectedCard, null)
     }
   }
 }
