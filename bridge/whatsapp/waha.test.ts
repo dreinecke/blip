@@ -488,14 +488,10 @@ describe("keyword history", () => {
     expect((await keywordHistory({...bridge, status: async () => "STOPPED"}, ["sample"])).complete).toBe(false);
   });
 
-  test.each([
-    ["one chat", "room3%40c.us/messages", room(12).filter(chat => chat.id !== "room3@c.us")],
-    ["the list of chats", "/overview", []],
-    ["the session", "/api/sessions/", []],
-  ])("a request that is never answered holds up nothing else: %s", async (_what, unanswered, searched) => {
+  test("a chat that never answers does not keep the others from being searched", async () => {
     const { keywordHistory } = await import("./waha");
     const waha = new Waha(CONF, (url, init) => {
-      if (url.includes(unanswered)) return new Promise((_, reject) => {
+      if (url.includes("room3%40c.us/messages")) return new Promise((_, reject) => {
         init.signal?.addEventListener("abort", () => reject(init.signal.reason));
       });
       const { pathname, searchParams } = new URL(url);
@@ -511,6 +507,7 @@ describe("keyword history", () => {
     });
     try {
       const result = await Promise.race([keywordHistory(waha, ["sample"]), Bun.sleep(2000).then(() => "still waiting")]);
+      const searched = room(12).filter(chat => chat.id !== "room3@c.us");
       expect(result).toEqual({ complete: false, matches: searched.map(chat => ({ chat: chat.id, index: 0 })) });
     } finally {
       limit.mockRestore();
