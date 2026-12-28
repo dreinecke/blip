@@ -140,6 +140,96 @@ Item {
       compare(view.composeEditor.text, "caption")
     }
 
+    readonly property var fileChat: ({chat: "+15551234567"})
+
+    function sendFileWithCaption() {
+      view.openThread(fileChat)
+      tryCompare(view, "rendered", true)
+      view.setDraft("/fixture/file")
+      view.composeEditor.text = "caption"
+      view.send()
+      return processFor("send-file.ts")
+    }
+
+    function reopenWindow(host) {
+      var old = view
+      old.destroy()
+      tryVerify(function() { return Array.from(parent.children).indexOf(old) < 0 })
+      view = createTemporaryObject(screen, parent, {hostWidget: host})
+      view.openThread(fileChat)
+    }
+
+    function test_captionOfSentFileIsNoDraftInAnotherVisit() {
+      var file = sendFileWithCaption()
+      view.openThread(view.threads[1])
+      file.finish('{"ok":true}')
+      view.openThread(fileChat)
+      compare(view.composeEditor.text, "")
+    }
+
+    function test_captionIsNoDraftWhileItsFileIsSent() {
+      var file = sendFileWithCaption()
+      view.openThread(view.threads[1])
+      view.openThread(fileChat)
+      compare(view.composeEditor.text, "")
+      file.finish('{"ok":true}')
+      compare(view.composeEditor.text, "")
+    }
+
+    function test_captionOfSentFileIsNoDraftInReopenedWindow() {
+      var host = createTemporaryObject(sharedHost, parent)
+      view.hostWidget = host
+      var file = sendFileWithCaption()
+      reopenWindow(host)
+      compare(view.composeEditor.text, "")
+      file.finish('{"ok":true}')
+      compare(view.composeEditor.text, "")
+      reopenWindow(host)
+      compare(view.composeEditor.text, "")
+    }
+
+    function test_failedFileGivesItsCaptionBackAfterTheWindowCloses() {
+      var host = createTemporaryObject(sharedHost, parent)
+      view.hostWidget = host
+      var file = sendFileWithCaption()
+      view.destroy()
+      tryCompare(host.outbox, "busy", true)
+      file.finish('{"ok":false,"error":"refused"}')
+      view = createTemporaryObject(screen, parent, {hostWidget: host})
+      view.openThread(fileChat)
+      compare(view.composeEditor.text, "caption")
+    }
+
+    function test_failedFileGivesItsCaptionBackToTheOpenConversation() {
+      var file = sendFileWithCaption()
+      view.openThread(view.threads[1])
+      view.openThread(fileChat)
+      file.finish('{"ok":false,"error":"refused"}')
+      compare(view.composeEditor.text, "caption")
+      compare(view.note, "refused")
+    }
+
+    function test_failedFileKeepsTheNewerDraft() {
+      var file = sendFileWithCaption()
+      view.openThread(view.threads[1])
+      view.openThread(fileChat)
+      view.composeEditor.text = "newer"
+      view.openThread(view.threads[1])
+      file.finish('{"ok":false,"error":"refused"}')
+      view.openThread(fileChat)
+      compare(view.composeEditor.text, "newer")
+    }
+
+    function test_captionKeptForTheNextFileStaysADraft() {
+      var file = sendFileWithCaption()
+      view.setDraft("/fixture/other")
+      file.finish('{"ok":true}')
+      compare(view.composeEditor.text, "caption")
+      view.openThread(view.threads[1])
+      view.openThread(fileChat)
+      compare(view.composeEditor.text, "caption")
+    }
+
     function test_foldedReplyUsesIncomingBridge() {
       var alias = view.threads[0].chat
       view.openThread({chat: "+15551234567", aliases: [alias]})

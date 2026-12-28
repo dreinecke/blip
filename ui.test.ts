@@ -83,7 +83,7 @@ describe("QML safety invariants", () => {
   });
 
   test("send completion owns immutable chat and draft context", () => {
-    expect(service).toContain("readonly property Outbox outbox: Outbox {}");
+    expect(service).toContain("readonly property Outbox outbox: Outbox { drafts: root.draftCache }");
     expect(outbox).toContain("outbox.completed(sent, reason)");
     // Invariant: the field clears as Enter is pressed; a failure puts the words back
     // only when nothing newer has been typed

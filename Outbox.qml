@@ -5,6 +5,7 @@ import "SendState.mjs" as SendState
 Item {
   id: outbox
   visible: false
+  required property var drafts
   property var queue: []
   property var pending: []
   property int revision: 0
@@ -13,7 +14,9 @@ Item {
   signal completed(var job, string error)
 
   function enqueue(job) {
-    if (!job.file) {
+    // Invariant: The caption of a file on its way is no draft. Only a failure makes it one again.
+    if (job.file) delete drafts[job.chat]
+    else {
       job.localId = String(++nextId)
       pending = pending.concat([{ chat: job.chat, text: job.text, ts: job.stamp,
                                   localId: job.localId, matchedRows: job.matchedRows }])
@@ -78,6 +81,7 @@ Item {
           {chat: sent.chat, localId: sent.localId, text: sent.text, ts: sent.stamp})
         outbox.revision++
       }
+      if (reason && sent.file && !drafts[sent.chat]) drafts[sent.chat] = sent.text
       outbox.completed(sent, reason)
       Qt.callLater(outbox.pump)
     }

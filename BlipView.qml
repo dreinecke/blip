@@ -1491,9 +1491,11 @@ FocusScope {
 
   function finishFileSend(job) {
     if (note === "sending…") note = ""
-    if (attachmentRevision !== job.attachment) return
-    clearDraft()
-    if (textRevision === job.caption) composeField.text = ""
+    if (attachmentRevision === job.attachment) {
+      clearDraft()
+      if (textRevision === job.caption) composeField.text = ""
+    }
+    if (!drafts[job.chat]) drafts[job.chat] = composeField.text
   }
 
   Connections {
@@ -1502,6 +1504,7 @@ FocusScope {
       if (!root.inThread || String(root.active.chat) !== job.chat) return
       if (error) {
         if (!job.file) root.showSendFailure(job, error)
+        else if (composeField.text === "") composeField.text = job.text
         root.note = error
         return
       }
