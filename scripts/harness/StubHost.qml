@@ -23,6 +23,8 @@ QtObject {
   property var draftCache: ({})
   readonly property var outbox: Blip.Outbox {}
   property var reads: []
+  property int refreshCount: 0
+  property int markAllCount: 0
   property var threads: [
     {
       chat: "+15550100001@c.us", guid: "FIXTURE-GUID-1", handle: "+15550100001@c.us",
@@ -38,9 +40,9 @@ QtObject {
     }
   ]
 
-  function refresh() { console.error("STUB host refresh") }
+  function refresh() { refreshCount++; console.error("STUB host refresh") }
   function showApp() { console.error("STUB host showApp") }
-  function markAllRead() { console.error("STUB host markAllRead") }
+  function markAllRead() { markAllCount++; console.error("STUB host markAllRead") }
   function markThreadRead(chat, seen) {
     reads = reads.concat([{chat: chat, seen: seen}])
     console.error("STUB host markThreadRead chat=" + chat + " seen=" + seen)

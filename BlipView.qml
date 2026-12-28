@@ -1373,6 +1373,9 @@ FocusScope {
 
   function composeAndSend(text) {
     if (!inThread) return "not in a thread"
+    if (composeField.text !== "" || draftPath !== "") return "draft already present"
+    if (!String(text || "").trim()) return "empty message"
+    if (composeField.readOnly) return "conversation is read-only"
     composeField.text = String(text || "")
     send()
     return note === "" ? "sent-dispatch" : note
@@ -1420,6 +1423,10 @@ FocusScope {
     }
 
     if (draftPath === "" && trimmed === "") return
+    if (!online) {
+      note = "not sent — bridge offline"
+      return
+    }
     if (!isSendable(root.active)) {
       note = "Read-only — group id unknown — send from your phone"
       return
