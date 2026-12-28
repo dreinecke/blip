@@ -157,9 +157,10 @@ async function main(): Promise<void> {
           : argOf(argv, "--query")).trim();
         if (argv.includes("--history")) {
           const phrases = JSON.parse(rawInput);
-          if (!Array.isArray(phrases) || !phrases.every(p => typeof p === "string" && p.trim().length >= 2))
+          if (!Array.isArray(phrases) || !phrases.every(phrase => typeof phrase === "string" && phrase.trim().length >= 2))
             throw new Error("Expected a list of phrases");
-          console.log(JSON.stringify(await keywordHistory(waha, phrases.map(p => p.trim().toLowerCase()))));
+          const needles = phrases.map(phrase => phrase.trim().toLowerCase());
+          console.log(JSON.stringify(await keywordHistory(waha, needles)));
           return;
         }
         const multi = argv.includes("--multi");

@@ -515,6 +515,9 @@ export class Waha {
 }
 
 type HistorySource = Pick<Waha, "overview" | "messages" | "status">;
+const HISTORY_CHATS_PER_PAGE = 500;
+const HISTORY_MESSAGES_PER_PAGE = 200;
+const CONCURRENT_CHAT_SCANS = 10;
 
 async function* historyPages<T>(load: (offset: number) => Promise<T[]>, identity: (row: T) => string) {
   const seen = new Set<string>();
@@ -529,19 +532,35 @@ async function* historyPages<T>(load: (offset: number) => Promise<T[]>, identity
   }
 }
 
-async function chatMatches(source: HistorySource, chat: string, needles: string[]) {
+async function chatMatches(source: HistorySource, row: WaChatSummary, needles: string[]) {
+  const chat = chatId(row);
+  if (!chat) throw new Error("Missing chat identity");
+  if (isSkippableChat(chat)) return [];
   const hits = new Set<number>();
-  const pages = historyPages(offset => source.messages(chat, 200, {offset}), row => String(row.id || ""));
+  const pages = historyPages(
+    offset => source.messages(chat, HISTORY_MESSAGES_PER_PAGE, {offset}),
+    message => String(message.id || ""),
+  );
   for await (const rows of pages) {
-    for (const row of rows) {
-      const body = bodyText(row).toLowerCase();
-      needles.forEach((needle, index) => {
+    for (const message of rows) {
+      const body = bodyText(message).toLowerCase();
+      for (const [index, needle] of needles.entries()) {
         if (body.includes(needle)) hits.add(index);
-      });
+      }
     }
     if (hits.size === needles.length) break;
   }
   return [...hits].map(index => ({chat, index}));
+}
+
+async function* historyBatches(source: HistorySource, needles: string[]) {
+  const pages = historyPages(offset => source.overview(HISTORY_CHATS_PER_PAGE, offset), chatId);
+  for await (const rows of pages) {
+    for (let start = 0; start < rows.length; start += CONCURRENT_CHAT_SCANS) {
+      const batch = rows.slice(start, start + CONCURRENT_CHAT_SCANS);
+      yield Promise.allSettled(batch.map(row => chatMatches(source, row, needles)));
+    }
+  }
 }
 
 export async function keywordHistory(source: HistorySource, needles: string[]) {
@@ -549,18 +568,10 @@ export async function keywordHistory(source: HistorySource, needles: string[]) {
   let complete = true;
   try {
     if (await source.status() !== "WORKING") return {complete: false, matches};
-    const pages = historyPages(offset => source.overview(500, offset), chatId);
-    for await (const rows of pages) {
-      for (let i = 0; i < rows.length; i += 10) {
-        const batch = await Promise.allSettled(rows.slice(i, i + 10).map(async row => {
-          const chat = chatId(row);
-          if (!chat) throw new Error("Missing chat identity");
-          return isSkippableChat(chat) ? [] : chatMatches(source, chat, needles);
-        }));
-        for (const result of batch) {
-          if (result.status === "fulfilled") matches.push(...result.value);
-          else complete = false;
-        }
+    for await (const batch of historyBatches(source, needles)) {
+      for (const result of batch) {
+        if (result.status === "fulfilled") matches.push(...result.value);
+        else complete = false;
       }
     }
   } catch {

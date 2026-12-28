@@ -458,8 +458,8 @@ describe("attachment resampling", () => {
 describe("keyword history", () => {
   test("finds older messages and later chats beyond both page limits", async () => {
     const { keywordHistory } = await import("./waha");
-    const chats = Array.from({length: 501}, (_, i) => ({id: "room" + i + "@c.us"}));
-    const messages = Array.from({length: 201}, (_, i) => ({ id: String(i), body: i === 200 ? "Sample" : "other" }));
+    const chats = Array.from({length: 501}, (_, index) => ({id: "room" + index + "@c.us"}));
+    const messages = Array.from({length: 201}, (_, index) => ({ id: String(index), body: index === 200 ? "Sample" : "other" }));
     const result = await keywordHistory({
       status: async () => "WORKING",
       overview: async (limit, offset = 0) => chats.slice(offset, offset + limit),
