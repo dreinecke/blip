@@ -224,13 +224,24 @@ Item {
       return file
     }
 
-    function test_enterAfterAFailedFileNeverSendsItsCaptionAlone_data() { return visitsWhileAFileFails }
-    function test_enterAfterAFailedFileNeverSendsItsCaptionAlone(visit) {
-      var file = failFileDuring(visit)
+    function test_enterNeverSendsAFailedFileAgain_data() { return visitsWhileAFileFails }
+    function test_enterNeverSendsAFailedFileAgain(visit) {
+      failFileDuring(visit)
       pressEnter()
-      tryCompare(file, "input", "caption")
-      compare(file.command.slice(1, 4).map(part => part.split("/").pop()), ["send-file.ts", "+15551234567", "file"])
+      compare(view.outbox.busy, false)
+      var arrow = itemWithText(view, "↑").parent
+      mouseClick(arrow)
+      compare(view.outbox.busy, false)
+      compare(view.failedFiles.length, 1)
       compare(view.pendingSends, [])
+      compare(arrow.armed, false)
+      compare(view.composeEditor.placeholderText, "iMessage")
+    }
+
+    function pressSendAgain() {
+      tryVerify(function() { return itemWithText(view, "Send again") })
+      waitForRendering(view)
+      mouseClick(itemWithText(view, "Send again"))
     }
 
     function test_failedFileStaysWithItsConversation_data() { return visitsWhileAFileFails }
@@ -245,17 +256,50 @@ Item {
       verify(itemWithText(view, "⚠ Not Delivered · refused"))
       compare(view.composeEditor.text, "")
 
-      pressEnter()
+      pressSendAgain()
       compare(view.failedFiles, [])
+      compare(file.input, "caption")
+      compare(file.command.slice(1, 4).map(part => part.split("/").pop()), ["send-file.ts", "+15551234567", "file"])
       file.finish('{"ok":false,"error":"refused again"}')
       tryCompare(view.failedFiles, "length", 1)
       compare(view.failedFiles[0].reason, "refused again")
-      pressEnter()
+      pressSendAgain()
       file.finish('{"ok":true}')
       tryCompare(view.outbox, "busy", false)
       compare(view.failedFiles, [])
-      pressEnter()
+    }
+
+    function test_failedFileGoesOutOnceHoweverOftenItIsPressed() {
+      var other = createTemporaryObject(screen, parent, {hostWidget: view.hostWidget})
+      other.openThread(fileChat)
+      var file = sendFileWithCaption()
+      file.finish('{"ok":false,"error":"refused"}')
+      tryCompare(view.outbox, "busy", false)
+      var failed = view.failedFiles[0]
+      view.sendFileAgain(failed)
+      view.sendFileAgain(failed)
+      other.sendFileAgain(failed)
+      compare(view.outbox.queue.length, 0)
+      compare(other.note, "")
+      file.finish('{"ok":true}')
+      tryCompare(view.outbox, "busy", false)
+      compare(view.note, "")
+      view.sendFileAgain(failed)
       compare(view.outbox.busy, false)
+      compare(view.note, "")
+    }
+
+    function test_secondPressOfADoubleClickIsNoPress() {
+      sendFileWithCaption().finish('{"ok":false,"error":"refused"}')
+      tryVerify(function() { return itemWithText(view, "Send again") })
+      waitForRendering(view)
+      view.hostWidget.online = false
+      var presses = 0
+      var button = itemWithText(view, "Send again")
+      button.clicked.connect(function() { presses++ })
+      mouseDoubleClickSequence(button)
+      compare(presses, 1)
+      compare(view.failedFiles.length, 1)
     }
 
     function test_failedFileWaitsBesideNewerWork() {

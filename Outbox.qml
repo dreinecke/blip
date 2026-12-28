@@ -30,9 +30,12 @@ Item {
     failedFiles = failedFiles.filter(failed => failed.localId !== file.localId)
   }
 
+  /** False when the file is no longer waiting: an earlier press, in any window, already sent it. */
   function sendFileAgain(file) {
+    if (!failedFiles.some(failed => failed.localId === file.localId)) return false
     removeFailedFile(file)
     enqueue({file: true, chat: file.chat, command: file.command, text: file.text, path: file.path})
+    return true
   }
 
   function reconcile(chat, remaining) {

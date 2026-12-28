@@ -1413,10 +1413,7 @@ FocusScope {
       return
     }
 
-    if (draftPath === "" && trimmed === "") {
-      if (failedFiles.length > 0) sendFileAgain(failedFiles[0])
-      return
-    }
+    if (draftPath === "" && trimmed === "") return
     if (!online) {
       note = "not sent — bridge offline"
       return
@@ -1510,8 +1507,7 @@ FocusScope {
       note = "not sent — bridge offline"
       return
     }
-    note = "sending…"
-    outbox.sendFileAgain(file)
+    if (outbox.sendFileAgain(file)) note = "sending…"
   }
 
   Connections {
@@ -3545,6 +3541,9 @@ FocusScope {
                 fontFamily: root.fontFamily
                 fontSize: root.fontCaption
                 onClicked: root.sendFileAgain(failedFile.modelData)
+                // Invariant: The rows move when a file leaves, so the second press of a double click could
+                // reach the next file. It counts as no press.
+                onDoubleClicked: {}
               }
               ContactButton {
                 text: "Remove"
@@ -3554,6 +3553,7 @@ FocusScope {
                 fontFamily: root.fontFamily
                 fontSize: root.fontCaption
                 onClicked: root.outbox.removeFailedFile(failedFile.modelData)
+                onDoubleClicked: {}
               }
             }
           }
@@ -3674,8 +3674,6 @@ FocusScope {
                 readOnly: !root.online || !root.isSendable(root.active)
                 placeholderText: root.draftPath !== ""
                   ? "caption (optional) — Enter sends the file"
-                  : root.failedFiles.length > 0
-                  ? "Enter sends " + root.fileLabel(root.failedFiles[0].path) + " again"
                   : root.isSendable(root.active) ? "iMessage" : "Read-only — group id unknown"
                 color: root.foreground
                 placeholderTextColor: root.dim
@@ -3751,7 +3749,7 @@ FocusScope {
 
           Rectangle {
             Layout.alignment: Qt.AlignBottom
-            readonly property bool armed: composeField.text.trim() !== "" || root.draftPath !== "" || root.failedFiles.length > 0
+            readonly property bool armed: composeField.text.trim() !== "" || root.draftPath !== ""
             width: Style.space(28); height: width; radius: width / 2
             color: armed ? root.mineFill : Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.15)
             Text {
