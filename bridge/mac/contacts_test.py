@@ -11,7 +11,7 @@ import sys
 import tempfile
 import time
 import unittest
-from contextlib import redirect_stdout
+from contextlib import closing, redirect_stdout
 from unittest import mock
 
 
@@ -28,6 +28,19 @@ class Stdin:
 
 
 class ContactResolverTests(unittest.TestCase):
+    def test_database_closed_after_read_and_after_error(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = os.path.join(root, "fixture.sqlite")
+            sqlite3.connect(path).close()
+            with contacts.open_db(path) as con:
+                self.assertEqual(con.execute("SELECT 1").fetchone()[0], 1)
+            with self.assertRaises(sqlite3.ProgrammingError):
+                con.execute("SELECT 1")
+            with self.assertRaises(sqlite3.OperationalError), contacts.open_db(path) as con:
+                con.execute("SELECT * FROM missing")
+            with self.assertRaises(sqlite3.ProgrammingError):
+                con.execute("SELECT 1")
+
     def test_lookup_stops_at_the_second_matching_card(self):
         card = {"name": "Fixture", "phones": [{"number": "+15551234567"}] * 2, "emails": []}
 
@@ -63,7 +76,7 @@ class ContactResolverTests(unittest.TestCase):
     def test_source_names_come_from_active_mac_accounts_without_exposing_ids(self):
         with tempfile.TemporaryDirectory() as root:
             accounts_db = os.path.join(root, "Accounts4.sqlite")
-            with sqlite3.connect(accounts_db) as con:
+            with closing(sqlite3.connect(accounts_db)) as con, con:
                 con.executescript("""
                     CREATE TABLE ZACCOUNTTYPE (
                         Z_PK INTEGER PRIMARY KEY,
@@ -303,7 +316,8 @@ class SourceOrderTests(unittest.TestCase):
             return connection
         with mock.patch.object(contacts, "glob", return_value=sorted(counts)), mock.patch.object(
             contacts.os.path, "exists", return_value=False,
-        ), mock.patch.object(contacts, "open_db", side_effect=fake_open):
+        ), mock.patch.object(contacts, "_child_delegate_sources", return_value=set()), \
+             mock.patch.object(contacts, "open_db", side_effect=fake_open):
             ordered = contacts.source_dbs()
         self.assertEqual(ordered, [
             "/AB/Sources/bbb/AddressBook-v22.abcddb",

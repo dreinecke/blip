@@ -44,6 +44,7 @@ import subprocess
 import sys
 import time
 import urllib.parse
+from contextlib import closing
 from glob import glob
 
 ADDRESSBOOK_DIR = os.path.expanduser(
@@ -91,12 +92,11 @@ def _child_delegate_sources() -> set[str]:
     Any failure -> empty set, i.e. the old read-every-source behavior."""
     out: set[str] = set()
     try:
-        con = sqlite3.connect(f"file:{_ACCOUNTS_DB}?mode=ro", uri=True)
-        rows = con.execute(
-            "SELECT a.ZIDENTIFIER, p.ZVALUE FROM ZACCOUNTPROPERTY p "
-            "JOIN ZACCOUNT a ON a.Z_PK = p.ZOWNER WHERE p.ZKEY = 'isChildDelegate'"
-        ).fetchall()
-        con.close()
+        with open_db(_ACCOUNTS_DB) as con:
+            rows = con.execute(
+                "SELECT a.ZIDENTIFIER, p.ZVALUE FROM ZACCOUNTPROPERTY p "
+                "JOIN ZACCOUNT a ON a.Z_PK = p.ZOWNER WHERE p.ZKEY = 'isChildDelegate'"
+            ).fetchall()
     except sqlite3.DatabaseError:
         return out
     for ident, blob in rows:
@@ -140,11 +140,11 @@ def source_dbs() -> list[str]:
     return sorted(paths, key=lambda item: (-record_count(item), item))
 
 
-def open_db(path: str) -> sqlite3.Connection:
+def open_db(path: str) -> closing[sqlite3.Connection]:
     # mode=ro WITHOUT immutable=1 so we still see WAL writes
     con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
     con.row_factory = sqlite3.Row
-    return con
+    return closing(con)
 
 
 def source_identifier(path: str) -> str:
