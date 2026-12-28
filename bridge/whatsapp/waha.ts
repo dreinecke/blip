@@ -408,23 +408,26 @@ export class Waha {
     return String(body?.status || "UNKNOWN");
   }
 
-  async overview(limit: number): Promise<WaChatSummary[]> {
-    const rows = await this.call(`/api/${this.s}/chats/overview?limit=${limit}&offset=0`);
-    return Array.isArray(rows) ? rows : [];
+  async overview(limit: number, offset = 0): Promise<WaChatSummary[]> {
+    const rows = await this.call(`/api/${this.s}/chats/overview?limit=${limit}&offset=${offset}`);
+    if (!Array.isArray(rows)) throw new Error("Invalid chat overview");
+    return rows;
   }
 
-  async messages(chat: string, limit: number, opts: { sinceStamp?: string; inboundOnly?: boolean; media?: boolean } = {}): Promise<WaMessage[]> {
+  async messages(chat: string, limit: number, opts: { sinceStamp?: string; inboundOnly?: boolean; media?: boolean; offset?: number; signal?: AbortSignal } = {}): Promise<WaMessage[]> {
     const q = new URLSearchParams({
       limit: String(limit),
       downloadMedia: opts.media ? "true" : "false",
       sortBy: "timestamp",
       sortOrder: "desc",
     });
+    if (opts.offset !== undefined) q.set("offset", String(opts.offset));
     const since = opts.sinceStamp ? fromStamp(opts.sinceStamp) : 0;
     if (since > 0) q.set("filter.timestamp.gte", String(since));
     if (opts.inboundOnly) q.set("filter.fromMe", "false");
-    const rows = await this.call(`/api/${this.s}/chats/${encodeURIComponent(chat)}/messages?${q}`);
-    return Array.isArray(rows) ? rows : [];
+    const rows = await this.call(`/api/${this.s}/chats/${encodeURIComponent(chat)}/messages?${q}`, {signal: opts.signal});
+    if (!Array.isArray(rows)) throw new Error("Invalid message list");
+    return rows;
   }
 
   /**
@@ -509,6 +512,87 @@ export class Waha {
     });
     return String(body?.id || body?._data?.Info?.ID || "");
   }
+}
+
+type HistorySource = Pick<Waha, "overview" | "messages" | "status">;
+const HISTORY_CHATS_PER_PAGE = 500;
+const HISTORY_MESSAGES_PER_PAGE = 200;
+const CONCURRENT_CHAT_SCANS = 10;
+const CHAT_ANSWER_TIMEOUT_MS = 10_000;
+
+/**
+ * Hands every page to `visit` until that has seen enough or the history ends, and says whether it got there.
+ * Gateways cap a page below the size asked for, so only a page without new rows is the last one. When that page
+ * holds the newest row again, the gateway ignored the offset, and nobody knows what else there is.
+ */
+async function readHistory<T>(
+  load: (offset: number) => Promise<T[]>,
+  identity: (row: T) => string,
+  visit: (rows: T[]) => boolean | Promise<boolean>,
+): Promise<boolean> {
+  const seen = new Set<string>();
+  let newest = "";
+  for (let offset = 0; ; ) {
+    const rows = await load(offset);
+    if (!rows.length) return true;
+    const unseen = rows.filter(row => !seen.has(identity(row)));
+    if (await visit(unseen)) return true;
+    const added = unseen.map(identity).filter(Boolean);
+    const movedOn = rows.every(row => identity(row) && identity(row) !== newest);
+    if (!added.length) return movedOn;
+    newest ||= added[0]!;
+    for (const id of added) seen.add(id);
+    offset += rows.length;
+  }
+}
+
+interface HistoryMatch { chat: string; index: number }
+
+async function chatMatches(source: HistorySource, row: WaChatSummary, needles: string[]) {
+  const chat = chatId(row);
+  if (!chat) return {complete: false, matches: []};
+  if (isSkippableChat(chat)) return {complete: true, matches: []};
+  const hits = new Set<number>();
+  function search(messages: WaMessage[]) {
+    for (const message of messages) {
+      const body = bodyText(message).toLowerCase();
+      for (const [index, needle] of needles.entries()) {
+        if (body.includes(needle)) hits.add(index);
+      }
+    }
+    return hits.size === needles.length;
+  }
+  const complete = await readHistory(
+    offset => source.messages(chat, HISTORY_MESSAGES_PER_PAGE, {offset, signal: AbortSignal.timeout(CHAT_ANSWER_TIMEOUT_MS)}),
+    message => String(message.id || ""),
+    search,
+  ).catch(() => false);
+  return {complete, matches: [...hits].map(index => ({chat, index}))};
+}
+
+/** `report` hears of each chat's matches at once: a scan that is stopped has no other way to hand them over. */
+export async function keywordHistory(source: HistorySource, needles: string[], report = (_found: HistoryMatch[]) => {}) {
+  const matches: HistoryMatch[] = [];
+  let complete = true;
+  async function look(row: WaChatSummary) {
+    const chat = await chatMatches(source, row, needles);
+    if (!chat.complete) complete = false;
+    if (!chat.matches.length) return;
+    matches.push(...chat.matches);
+    report(chat.matches);
+  }
+  try {
+    if (await source.status() !== "WORKING") return {complete: false, matches};
+    const sawEveryChat = await readHistory(offset => source.overview(HISTORY_CHATS_PER_PAGE, offset), chatId, async rows => {
+      for (let start = 0; start < rows.length; start += CONCURRENT_CHAT_SCANS)
+        await Promise.all(rows.slice(start, start + CONCURRENT_CHAT_SCANS).map(look));
+      return false;
+    });
+    if (!sawEveryChat) complete = false;
+  } catch {
+    complete = false;
+  }
+  return {complete, matches};
 }
 
 // ------------------------------------------------------------------ recent

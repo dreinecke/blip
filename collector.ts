@@ -17,24 +17,24 @@
  *   bun collector.ts --read <chat>      # clear one thread's dot (opened it)
  */
 
-import { openSync, writeSync, fsyncSync, closeSync } from "node:fs";
+import {
+  chmodSync, closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
-const HOME = process.env.HOME ?? homedir();
-
-/** Watermark + toast dedupe. ~/.local/state is deliberate: never inside a repo. */
 import {
-  alwaysPushesRead, bridgeFor, isBroadcast, isGroupChat, isWhatsAppChat,
+  type Answered, alwaysPushesRead, bridgeFor, isBroadcast, isGroupChat, isWhatsAppChat,
   isWhatsAppGroup, mergeSources, sourceFor, keepSilentSources, whatsAppChats,
   whatsAppGroups, whatsAppMessages, WHATSAPP_SERVICE,
 } from "./source";
 import { effectiveAliasMap, personAliases as computePersonAliases } from "./person-fold.ts";
 import { loadContactDump } from "./contacts-dump.ts";
 import { defaultCountryCode } from "./contact-search.ts";
+
+const HOME = process.env.HOME ?? homedir();
 
 export const STATE_PATH = `${HOME}/.local/state/blip/state.json`;
 /** Handles whose inbound messages are allowed to raise a desktop toast. */
@@ -155,13 +155,17 @@ export interface GroupInfo {
   participantShortNames?: Record<string, string>;
 }
 
-export interface BlipState {
-  watermark: string;
-  readMark: string;
+interface UnreadLedger {
   /** Exact unread ledger, independent of the bounded preview window. */
   unreadCounts: Record<string, number>;
   /** Oldest outstanding unread timestamp per chat, used to reconcile deletes. */
   unreadOldest: Record<string, string>;
+}
+
+export interface BlipState extends UnreadLedger {
+  watermark: string;
+  readMark: string;
+  memberUnread?: UnreadLedger;
   /** True after the ledger has been seeded from every row after readMark. */
   unreadInitialized: boolean;
   /** Chats positively identified as the self-thread from its twin-row shape. */
@@ -194,6 +198,9 @@ export interface BlipState {
    *  and received conversation history has already been scanned across both
    *  bridges. New phrases trigger a one-time full-history scan. */
   scannedKeywords?: string[];
+  keywordScans?: KeywordScans;
+  /** Scans that found no end: which phrases were looked for, how often, and when. */
+  unfinishedKeywordScans?: UnfinishedScans;
   toasted: string[];   // recent opaque sha256 keys; never message content
 }
 
@@ -262,28 +269,30 @@ export function normalizeGroups(raw: unknown): Record<string, GroupInfo> {
   return out;
 }
 
+function validUnread(state: Partial<UnreadLedger>): UnreadLedger {
+  const unreadCounts = Object.fromEntries(Object.entries(state.unreadCounts ?? {})
+    .filter(([, count]) => typeof count === "number" && Number.isFinite(count) && count >= 0));
+  const unreadOldest = Object.fromEntries(Object.entries(state.unreadOldest ?? {})
+    .filter(([, ts]) => typeof ts === "string" && ts !== ""));
+  return {unreadCounts, unreadOldest};
+}
+
 export function loadState(path = STATE_PATH): BlipState {
   try {
     const s = JSON.parse(readFileSync(path, "utf8")) as Partial<BlipState>;
     const watermark = typeof s.watermark === "string" ? s.watermark : "";
-    const unreadCounts = s.unreadCounts && typeof s.unreadCounts === "object"
+    const {unreadCounts, unreadOldest} = validUnread(s);
+    const keywordMuted = s.keywordMuted && typeof s.keywordMuted === "object" && !Array.isArray(s.keywordMuted)
       ? Object.fromEntries(
-        Object.entries(s.unreadCounts).filter(([, n]) => typeof n === "number" && Number.isFinite(n) && n >= 0),
+        Object.entries(s.keywordMuted).filter(([chat, digest]) => chat !== "" && typeof digest === "string" && /^[0-9a-f]{16}$/.test(digest)),
       )
       : {};
-    const unreadOldest = s.unreadOldest && typeof s.unreadOldest === "object"
-      ? Object.fromEntries(
-        Object.entries(s.unreadOldest).filter(([, ts]) => typeof ts === "string" && ts !== ""),
-      )
-      : {};
-      const keywordMuted = s.keywordMuted && typeof s.keywordMuted === "object" && !Array.isArray(s.keywordMuted)
-        ? Object.fromEntries(
-          Object.entries(s.keywordMuted).filter(([k, v]) => k !== "" && typeof v === "string" && /^[0-9a-f]{16}$/.test(v)),
-        )
-        : {};
-      const scannedKeywords = Array.isArray(s.scannedKeywords)
-        ? s.scannedKeywords.filter((d): d is string => typeof d === "string" && /^[0-9a-f]{16}$/.test(d))
-        : [];
+    const keywordScans = {
+      imessage: validDigests(s.keywordScans?.imessage),
+      whatsapp: validDigests(s.keywordScans?.whatsapp),
+    };
+    const scannedKeywords = completedDigests(keywordScans.imessage, keywordScans);
+    const unfinishedKeywordScans = validUnfinishedScans(s.unfinishedKeywordScans);
     // Invariant: A count-only ledger from an interrupted/experimental build cannot be
     // reconciled for deletions. Reseed it from readMark on the next poll.
     const ledgerComplete = Object.entries(unreadCounts)
@@ -295,11 +304,13 @@ export function loadState(path = STATE_PATH): BlipState {
       readMark: typeof s.readMark === "string" ? s.readMark : watermark,
       unreadCounts,
       unreadOldest,
+      ...(s.memberUnread?.unreadCounts && s.memberUnread?.unreadOldest
+        ? {memberUnread: validUnread(s.memberUnread)} : {}),
       unreadInitialized: s.unreadInitialized === true && ledgerComplete,
       selfChats: Array.isArray(s.selfChats)
         ? s.selfChats.filter((chat): chat is string => typeof chat === "string")
         : [],
-      readMarks: s.readMarks && typeof s.readMarks && typeof s.readMarks === "object" ? { ...s.readMarks } : {},
+      readMarks: s.readMarks && typeof s.readMarks === "object" ? { ...s.readMarks } : {},
       // Invariant: Every cached group goes through the same shape fetchGroups() enforces:
       // a participants OBJECT in state.json threw inside groupName() on every
       // poll until the next deep refresh (Astra B#6).
@@ -313,6 +324,8 @@ export function loadState(path = STATE_PATH): BlipState {
       pins: validPins(s.pins),
       ...(Object.keys(keywordMuted).length ? { keywordMuted } : {}),
       ...(scannedKeywords.length ? { scannedKeywords } : {}),
+      ...(s.keywordScans ? { keywordScans } : {}),
+      ...(Object.keys(unfinishedKeywordScans).length ? { unfinishedKeywordScans } : {}),
       // Invariant: Older releases stored ts|chat|text verbatim. Hash legacy entries while      // loading so the next successful save scrubs message bodies from disk.
       toasted: Array.isArray(s.toasted)
         ? s.toasted.filter((k): k is string => typeof k === "string").slice(-200).map(normalizeToastKey)
@@ -974,61 +987,97 @@ export function extractMutePhrases(mute: string[], spamCfg: SpamKeywordsConfig):
   return out;
 }
 
-/**
- * Scan all sent and received message history across both bridges (Mac chat.db
- * via `imsg --json search --stdin` and WhatsApp via `wa.ts --json search
- * --stdin --multi`) for any newly configured mutelist phrases.
- *
- * Phrases travel on stdin only — never argv.
- */
+type KeywordScans = Record<keyof Answered, string[]>;
+interface UnfinishedScan { digests: string[]; failures: number; triedAt: number }
+type UnfinishedScans = Partial<Record<keyof Answered, UnfinishedScan>>;
+const FIRST_SCAN_RETRY_MS = 60_000;
+const LONGEST_SCAN_RETRY_MS = 24 * 60 * 60_000;
+const HISTORY_TIMEOUT_MS = 45_000;
+const HISTORY_BUFFER_BYTES = 32 * 1024 * 1024;
+
+function completedDigests(digests: string[], scans: KeywordScans): string[] {
+  const imessage = new Set(scans.imessage);
+  const whatsapp = new Set(scans.whatsapp);
+  return digests.filter(digest => imessage.has(digest) && whatsapp.has(digest));
+}
+
+function validDigests(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter(digest => typeof digest === "string" && /^[0-9a-f]{16}$/.test(digest)) : [];
+}
+
+function validUnfinishedScans(value: unknown): UnfinishedScans {
+  const scans: UnfinishedScans = {};
+  for (const source of ["imessage", "whatsapp"] as const) {
+    const scan = (value as UnfinishedScans | null | undefined)?.[source];
+    if (!Number.isInteger(scan?.failures) || !Number.isFinite(scan?.triedAt)) continue;
+    scans[source] = { digests: validDigests(scan!.digests), failures: scan!.failures, triedAt: scan!.triedAt };
+  }
+  return scans;
+}
+
+function retryIsDue(scan: UnfinishedScan, now: number): boolean {
+  const waited = now - scan.triedAt;
+  const clockWasSetBack = waited < 0;
+  return clockWasSetBack || waited >= Math.min(FIRST_SCAN_RETRY_MS * 2 ** (scan.failures - 1), LONGEST_SCAN_RETRY_MS);
+}
+
+/** One JSON object a line, so that a scan cut short still leaves the matches it had printed. */
+function readHistoryMatches(raw: string, phrases: string[], matches: Record<string, string>): boolean {
+  return raw.trim().split("\n").map((line) => readHistoryLine(line, phrases, matches)).at(-1)!;
+}
+
+function readHistoryLine(line: string, phrases: string[], matches: Record<string, string>): boolean {
+  const result = JSON.parse(line);
+  if (!Array.isArray(result?.matches)) throw new Error("Not a scan result");
+  for (const match of result.matches) {
+    const phrase = phrases[match?.index];
+    if (typeof match?.chat !== "string" || !match.chat || !phrase) throw new Error("Not a scan match");
+    matches[match.chat] = keywordDigest(phrase);
+  }
+  return result.complete === true;
+}
+
 export function scanKeywordHistory(
-  phrases: string[],
-  runner: typeof spawnSync = spawnSync,
-): { msgs: ImsgMessage[]; complete: boolean } {
-  const clean = phrases.map((p) => p.trim()).filter((p) => p.length >= 2);
-  if (clean.length === 0) return { msgs: [], complete: true };
-  const msgs: ImsgMessage[] = [];
-  let macOk = true;
-  for (const phrase of clean) {
-    const res = runner(`${HOME}/bin/imsg`, ["--json", "search", "--stdin", "200"], {
-      encoding: "utf8",
-      timeout: 20000,
-      maxBuffer: 32 * 1024 * 1024,
-      input: phrase,
-    });
-    if (res.status !== 0) {
-      macOk = false;
+  phrases: string[], runner = spawnSync, previous?: KeywordScans,
+  { unfinished = {}, answered, clock = Date.now }: { unfinished?: UnfinishedScans; answered?: Answered; clock?: () => number } = {},
+) {
+  const clean = phrases.map(phrase => phrase.trim()).filter(phrase => phrase.length >= 2);
+  const digests = clean.map(keywordDigest);
+  const matches: Record<string, string> = {};
+  const scans: KeywordScans = {imessage: [], whatsapp: []};
+  const stillUnfinished: UnfinishedScans = {};
+  for (const bridge of [bridgeFor(""), bridgeFor("@c.us")]) {
+    const source = bridge.source;
+    const prior = previous?.[source] ?? [];
+    // Invariant: One chat can match multiple phrases but stores one digest.
+    // After removal, look again for any remaining reason to hide it.
+    if (prior.every(digest => digests.includes(digest))) scans[source] = prior;
+    const missing = clean.filter((_, index) => !scans[source].includes(digests[index]!));
+    if (!missing.length) continue;
+    const missingDigests = missing.map(keywordDigest);
+    const earlier = unfinished[source];
+    const lastTry = earlier?.digests.join() === missingDigests.join() ? earlier : undefined;
+    if (answered?.[source] === false || (lastTry && !retryIsDue(lastTry, clock()))) {
+      if (lastTry) stillUnfinished[source] = lastTry;
       continue;
     }
+    const result = runner(bridge.cmd, [...bridge.args, "--json", "search", "--stdin", "--history"], {
+      encoding: "utf8", timeout: HISTORY_TIMEOUT_MS, maxBuffer: HISTORY_BUFFER_BYTES,
+      input: JSON.stringify(missing),
+    });
     try {
-      const parsed = JSON.parse(String(res.stdout ?? ""));
-      if (Array.isArray(parsed)) msgs.push(...(parsed as ImsgMessage[]));
-      else macOk = false;
+      const complete = readHistoryMatches(String(result.stdout), missing, matches);
+      if (complete && result.status === 0) {
+        scans[source] = digests;
+        continue;
+      }
     } catch {
-      macOk = false;
+      console.error("Invalid keyword scan response from " + source);
     }
+    stillUnfinished[source] = { digests: missingDigests, failures: (lastTry?.failures ?? 0) + 1, triedAt: clock() };
   }
-
-  let waOk = true;
-  const b = bridgeFor("@c.us", "query");
-  const waRes = runner(b.cmd, [...b.args, "--json", "search", "--stdin", "--multi", "500"], {
-    encoding: "utf8",
-    timeout: 45000,
-    maxBuffer: 64 * 1024 * 1024,
-    input: JSON.stringify(clean),
-  });
-  if (waRes.status !== 0) {
-    waOk = false;
-  } else {
-    try {
-      const parsed = JSON.parse(String(waRes.stdout ?? ""));
-      if (Array.isArray(parsed)) msgs.push(...(parsed as ImsgMessage[]));
-      else waOk = false;
-    } catch {
-      waOk = false;
-    }
-  }
-  return { msgs, complete: macOk && waOk };
+  const scannedKeywords = completedDigests(digests, scans);
+  return {matches, scans, scannedKeywords, unfinished: stillUnfinished, complete: scannedKeywords.length === digests.length};
 }
 
 function firstMatchingKeyword(text: string, keywords: string[], excludeExact: string[] = []): string | null {
@@ -1543,7 +1592,7 @@ export interface FetchResult {
    *  "the bridge ran out", and catch-up stops short of older unread. */
   fetchedCount: number;
   /** Which messengers answered. Absent on a single-source fetch. */
-  answered?: { imessage: boolean; whatsapp: boolean };
+  answered?: Answered;
   /** True when catch-up hit CATCHUP_MAX_ROWS before reaching the cutoff: the
    *  window does NOT cover every outstanding unread (Astra B#3). */
   capped?: boolean;
@@ -2093,6 +2142,50 @@ export function bothGroups(runner = spawnSync): Record<string, GroupInfo> | null
   return { ...(mac ?? {}), ...(wa ? groupsFromRows(wa) : {}) };
 }
 
+interface ThreadRead {
+  members: string[];
+  seenThrough: string;
+  answered: Answered | undefined;
+}
+
+function applyThreadRead(
+  ledger: UnreadLedger & Pick<BlipState, "readMark" | "readMarks">,
+  read: ThreadRead,
+  messages: ImsgMessage[],
+): string[] {
+  const { readMark, readMarks, unreadCounts, unreadOldest } = ledger;
+  const { members, seenThrough, answered } = read;
+  const cleared: string[] = [];
+  for (const member of members) {
+    if (answered?.[sourceFor(member)] === false) continue;
+    if (seenThrough <= (readMarks[member] || readMark)) continue;
+    readMarks[member] = seenThrough;
+    if (!unreadCounts[member] || unreadOldest[member]! > seenThrough) continue;
+    const remaining = messages.filter(message => chatKey(message) === member && isUnread(message, seenThrough));
+    if (remaining.length) {
+      unreadCounts[member] = remaining.length;
+      unreadOldest[member] = minTs(remaining, "");
+      continue;
+    }
+    // Invariant: A remote read covers the entire chat. Never push past a newer unseen row.
+    cleared.push(member);
+    delete unreadCounts[member];
+    delete unreadOldest[member];
+  }
+  return cleared;
+}
+
+const MAX_WHATSAPP_READ_PUSHES = 40;
+
+function outstandingWhatsAppChats(counts: UnreadLedger["unreadCounts"], aliases: Record<string, string>): string[] {
+  const chats = new Set<string>();
+  for (const chat of Object.keys(counts)) {
+    for (const member of [chat, ...aliasesOf(aliases, chat)]) {
+      if (isWhatsAppChat(member) && !isWhatsAppGroup(member) && !isBroadcast(member)) chats.add(member);
+    }
+  }
+  return [...chats].slice(0, MAX_WHATSAPP_READ_PUSHES);
+}
 
 export function collect(deep: boolean, markRead = false, readChat = "", seenTs = ""): BlipOutput {
   const now = new Date().toISOString();
@@ -2127,12 +2220,7 @@ export function collect(deep: boolean, markRead = false, readChat = "", seenTs =
       failures: [],
       links: [],
       persisted: true,
-      // Invariant: Reported on the failure path too: it comes from a local file, needs no      // Mac, and "why are reads not reaching my phone" is asked precisely when
-      // something is broken. Without it `status` says read_push=? exactly then.
       readPush: pushReadPolicy(),
-      // Invariant: The widget guards both with Array.isArray/=== true, so these were never
-      // a crash — but BlipOutput declares them required and this return did not
-      // carry them, so the type was lying about the failure path.
       codes: [],
       deep: false,
     };
@@ -2163,15 +2251,8 @@ export function collect(deep: boolean, markRead = false, readChat = "", seenTs =
       if (ts > readMark) readMarks[c] = ts;
     }
   }
-  if (readChat) {
-    // Invariant: Mark through what the user actually SAW (the panel passes the newest    // bubble ts as --seen; it includes a future-dated row when the chat has
-    // one on screen). A message arriving between the click and this run has
-    // ts > seen and stays unread. Fallback without --seen: through now, or
-    // the chat's own future row.
-    const own = chatMax[readChat] ?? "";
-    readMarks[readChat] = seenTs !== "" ? seenTs : (own > nowTs ? own : nowTs);
-  }
-  const readSeen = readChat ? readMarks[readChat]! : "";
+  const own = chatMax[readChat] ?? "";
+  const readSeen = seenTs || (own > nowTs ? own : nowTs);
   // Invariant: Group metadata is ~1000 rows; refresh it only on a deep (panel) fetch and
   // keep the last good copy if the lookup fails.
   const groups = (deep ? bothGroups() : null) ?? state.groups;
@@ -2192,19 +2273,12 @@ export function collect(deep: boolean, markRead = false, readChat = "", seenTs =
     state.personAliases,
   );
   const allPhrases = extractMutePhrases(mute, spamCfg);
-  const activePhraseDigests = new Set(allPhrases.map(keywordDigest));
-  const priorScanned = new Set((state.scannedKeywords ?? []).filter((d) => activePhraseDigests.has(d)));
-  const unscannedPhrases = allPhrases.filter((p) => !priorScanned.has(keywordDigest(p)));
-  const historyScan = unscannedPhrases.length > 0
-    ? scanKeywordHistory(unscannedPhrases)
-    : { msgs: [] as ImsgMessage[], complete: true };
-  if (historyScan.complete) {
-    for (const p of unscannedPhrases) priorScanned.add(keywordDigest(p));
-  }
-  const scannedKeywords = spamCfg.enabled ? [...priorScanned] : [];
+  const historyScan = scanKeywordHistory(allPhrases, spawnSync, state.keywordScans, {
+    unfinished: state.unfinishedKeywordScans, answered: fetched.answered,
+  });
   const keywordMuted = updateKeywordMuted(
-    state.keywordMuted ?? {},
-    [...deduped, ...historyScan.msgs],
+    { ...state.keywordMuted, ...historyScan.matches },
+    deduped,
     rawChats,
     mute,
     spamCfg,
@@ -2219,12 +2293,13 @@ export function collect(deep: boolean, markRead = false, readChat = "", seenTs =
   // Invariant: A messenger that did not answer keeps the ledger it had: recomputing it
   // from a window it is absent from zeroes its counts, and a persisted zero
   // is not recoverable from the next window.
+  const previous = state.memberUnread ?? state;
   let exactCounts = keepSilentSources(
     unreadCounts(msgs, state.readMark, state.readMarks, selfChats),
-    state.unreadCounts, fetched.answered);
+    previous.unreadCounts, fetched.answered);
   let exactOldest = keepSilentSources(
     unreadOldest(msgs, state.readMark, state.readMarks, selfChats),
-    state.unreadOldest, fetched.answered);
+    previous.unreadOldest, fetched.answered);
   for (const mChat of muted) {
     delete exactCounts[mChat];
     delete exactOldest[mChat];
@@ -2235,35 +2310,13 @@ export function collect(deep: boolean, markRead = false, readChat = "", seenTs =
     const inWindow = new Set(msgs.map(chatKey));
     const kept = keepCappedUnread(
       exactCounts, exactOldest,
-      state.unreadCounts, state.unreadOldest,
+      previous.unreadCounts, previous.unreadOldest,
       inWindow, visibleLedgerChats(msgs, listed),
     );
     exactCounts = kept.counts;
     exactOldest = kept.oldest;
   }
-  // Invariant: Did THIS run actually turn unread into read for the chat being viewed?
-  // Every poll while a thread is open carries its readChat (that is what keeps
-  // a message landing in the open conversation from flashing unread), so
-  // without this the Mac was told again on every single poll. Each of those
-  // costs an ssh AND pulls Messages to the front, because aiming its menu at
-  // one conversation means opening it — five pushes in one minute, four of
-  // them "nothing unread" (measured, 2026-09-08).
-  let clearedUnread = false;
-  const outstandingBefore = markRead ? { ...exactCounts } : {};
-  if (markRead) {
-    exactCounts = {};
-    exactOldest = {};
-  } else if (readChat) {
-    clearedUnread = (exactCounts[readChat] ?? 0) > 0;
-    delete exactCounts[readChat];
-    delete exactOldest[readChat];
-  }
-  // Invariant: Prune per-thread marks the global mark has overtaken (Codex finding #13):
-  // they no longer affect any count and would otherwise accumulate forever.
-  for (const [chat, ts] of Object.entries(readMarks)) {
-    if (ts <= readMark) delete readMarks[chat];
-  }
-  const windowThreads = buildThreads(msgs, readMark, readMarks, groups, exactCounts);
+  const outstandingBefore = markRead ? exactCounts : {};
   // Algorithm: A shallow poll returns the window's rows; the widget keeps its last
   // complete list in memory (it skips identical assignments anyway).
   const chats = deep ? listed : null;
@@ -2279,25 +2332,27 @@ export function collect(deep: boolean, markRead = false, readChat = "", seenTs =
   // fold never blinks out because Contacts did.
   const persons = chats ? recomputePersonAliases(chats, state) : state.personAliases;
   const effective = effectiveAliasMap(chatAliases, persons);
-  const clearedMembers: string[] = [];
-  if (readChat && clearedUnread) clearedMembers.push(readChat);
-  if (readChat) {
-    for (const a of aliasesOf(effective, readChat)) {
-      if (readSeen > readMark) readMarks[a] = readSeen;   // same prune rule as the canonical
-      // Invariant: An alias carrying the unread counts too: reading the canonical row
-      // cleared it, so the Mac is worth telling — per member, because the
-      // member carrying the unread can sit on another messenger.
-      if ((exactCounts[a] ?? 0) > 0) {
-        clearedUnread = true;
-        clearedMembers.push(a);
-      }
-      delete exactCounts[a];
-      delete exactOldest[a];
-    }
+  const members = readChat ? [readChat, ...aliasesOf(effective, readChat)] : [];
+  let clearedMembers: string[] = [];
+  if (markRead) {
+    exactCounts = {};
+    exactOldest = {};
+  } else if (readChat) {
+    clearedMembers = applyThreadRead(
+      { readMark, readMarks, unreadCounts: exactCounts, unreadOldest: exactOldest },
+      { members, seenThrough: readSeen, answered: fetched.answered },
+      msgs,
+    );
   }
+  for (const [chat, ts] of Object.entries(readMarks)) {
+    if (ts <= readMark) delete readMarks[chat];
+  }
+  const memberUnread = {unreadCounts: exactCounts, unreadOldest: exactOldest};
+  const windowThreads = buildThreads(msgs, readMark, readMarks, groups, exactCounts);
   exactCounts = foldChatRecord(exactCounts, effective, (a, b) => a + b);
   exactOldest = foldChatRecord(exactOldest, effective, (a, b) => (a < b ? a : b));
   const foldedWindow = foldThreadAliases(windowThreads, effective);
+  for (const thread of foldedWindow) thread.unread = exactCounts[thread.chat] ?? 0;
   const threads = chats ? mergeChats(foldedWindow, chats, groups, exactCounts, effective) : applyPins(foldedWindow, pins);
   const toast = selectToasts(msgs, state.watermark, loadAllowlist(), state.toasted);
   const failures = selectFailures(fetched.msgs, state.toasted, nowTs);
@@ -2320,6 +2375,7 @@ export function collect(deep: boolean, markRead = false, readChat = "", seenTs =
     readMark: state.readMark === "" ? highestNow : readMark,
     unreadCounts: exactCounts,
     unreadOldest: exactOldest,
+    ...(Object.keys(memberUnread.unreadCounts).some(chat => effective[chat]) ? {memberUnread} : {}),
     unreadInitialized: true,
     selfChats,
     readMarks,
@@ -2328,7 +2384,9 @@ export function collect(deep: boolean, markRead = false, readChat = "", seenTs =
     personAliases: persons,
     pins,
     keywordMuted,
-    scannedKeywords,
+    scannedKeywords: historyScan.scannedKeywords,
+    keywordScans: historyScan.scans,
+    unfinishedKeywordScans: historyScan.unfinished,
     toasted: [...state.toasted, ...toast.map((t) => t.key), ...failures.map((f) => f.key),
       ...links.map((l) => l.key), ...codes.map((c) => c.key)],
   });
@@ -2340,20 +2398,11 @@ export function collect(deep: boolean, markRead = false, readChat = "", seenTs =
     // Invariant: mark-all wiped the ledger before the fold, so aim wa.ts --chat at every
     // WhatsApp member that still had an unread when it happened (wa.ts --all
     // only sees unfolded keys).
-    const waOutstanding: string[] = [];
-    if (markRead) {
-      for (const key of Object.keys(outstandingBefore)) {
-        for (const m of [key, ...aliasesOf(effective, key)]) {
-          if (isWhatsAppChat(m) && !isWhatsAppGroup(m) && !isBroadcast(m)) waOutstanding.push(m);
-        }
-      }
-    }
     pushReads(pushReadPlans(readPush, {
       markRead,
-      readChat,
-      members: readChat ? [readChat, ...aliasesOf(effective, readChat)] : [],
+      members,
       cleared: clearedMembers,
-      waOutstanding: [...new Set(waOutstanding)].slice(0, 40),
+      waOutstanding: outstandingWhatsAppChats(outstandingBefore, effective),
     }));
   }
 

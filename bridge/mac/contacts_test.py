@@ -5,13 +5,11 @@ import io
 import json
 import os
 import sqlite3
-import stat
 import subprocess
 import sys
 import tempfile
-import time
 import unittest
-from contextlib import redirect_stdout
+from contextlib import closing, redirect_stdout
 from unittest import mock
 
 
@@ -28,6 +26,45 @@ class Stdin:
 
 
 class ContactResolverTests(unittest.TestCase):
+    def test_database_closed_after_read_and_after_error(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = os.path.join(root, "fixture.sqlite")
+            sqlite3.connect(path).close()
+            with contacts.open_db(path) as con:
+                self.assertEqual(con.execute("SELECT 1").fetchone()[0], 1)
+            with self.assertRaises(sqlite3.ProgrammingError):
+                con.execute("SELECT 1")
+            with self.assertRaises(sqlite3.OperationalError), contacts.open_db(path) as con:
+                con.execute("SELECT * FROM missing")
+            with self.assertRaises(sqlite3.ProgrammingError):
+                con.execute("SELECT 1")
+
+    def test_lookup_stops_at_the_second_matching_card(self):
+        card = {"name": "Fixture", "phones": [{"number": "+15551234567"}] * 2, "emails": []}
+
+        def cards():
+            yield card
+            yield dict(card, name="Other")
+            self.fail("read past the second matching card")
+
+        args = mock.Mock(handle="+15551234567", json=False)
+        with mock.patch.object(contacts, "all_contacts", return_value=cards()), \
+             mock.patch.object(contacts.sys, "stderr", io.StringIO()), self.assertRaises(SystemExit) as result:
+            contacts.cmd_lookup(args)
+        self.assertEqual(result.exception.code, 1)
+
+    def test_lookup_counts_fields_on_one_card_once(self):
+        card = {"name": "Fixture", "phones": [{"number": "+15551234567"}] * 2,
+                "emails": [{"address": "fixture@example.com"}]}
+        with mock.patch.object(contacts, "all_contacts", return_value=[card]):
+            for handle in ("+1 555 123 4567", "FIXTURE@example.com"):
+                output = io.StringIO()
+                with redirect_stdout(output):
+                    contacts.cmd_lookup(mock.Mock(handle=handle, json=True))
+                self.assertEqual(json.loads(output.getvalue()), card)
+            with mock.patch.object(contacts.sys, "stderr", io.StringIO()), self.assertRaises(SystemExit):
+                contacts.cmd_lookup(mock.Mock(handle=" ", json=False))
+
     def test_handle_normalization(self):
         self.assertEqual(contacts.normalize_resolve_handle("+1 (555) 010-0001")[1], "5550100001")
         self.assertEqual(contacts.normalize_resolve_handle("Person@Example.COM")[1], "person@example.com")
@@ -37,7 +74,7 @@ class ContactResolverTests(unittest.TestCase):
     def test_source_names_come_from_active_mac_accounts_without_exposing_ids(self):
         with tempfile.TemporaryDirectory() as root:
             accounts_db = os.path.join(root, "Accounts4.sqlite")
-            with sqlite3.connect(accounts_db) as con:
+            with closing(sqlite3.connect(accounts_db)) as con, con:
                 con.executescript("""
                     CREATE TABLE ZACCOUNTTYPE (
                         Z_PK INTEGER PRIMARY KEY,
@@ -97,13 +134,35 @@ class ContactResolverTests(unittest.TestCase):
         self.assertEqual(len(by_name["alex rivera"]), 2)
         self.assertRegex(candidates[0]["token"], r"^sha256:[0-9a-f]{64}$")
 
+    def test_metadata_counts_fields_without_retaining_values(self):
+        con = sqlite3.connect(":memory:")
+        self.addCleanup(con.close)
+        con.row_factory = sqlite3.Row
+        con.executescript("""
+            CREATE TABLE ZABCDRECORD (Z_PK, ZUNIQUEID, ZFIRSTNAME, ZLASTNAME, ZNICKNAME,
+                ZORGANIZATION, ZMODIFICATIONDATE, ZTHUMBNAILIMAGEDATA, ZIMAGEDATA);
+            INSERT INTO ZABCDRECORD VALUES (1, 'card', 'Fixture', '', '', '', 1, NULL, NULL);
+            CREATE TABLE ZABCDPHONENUMBER (ZOWNER, ZUNIQUEID, ZFULLNUMBER, ZLASTFOURDIGITS, ZLABEL);
+            INSERT INTO ZABCDPHONENUMBER VALUES (1, 'a', '+15551234567', '4567', ''),
+                (1, 'b', '5551234567', '4567', ''), (1, '', '5551234567', '4567', '');
+            CREATE TABLE ZABCDEMAILADDRESS (ZOWNER, ZUNIQUEID, ZADDRESS, ZLABEL);
+            INSERT INTO ZABCDEMAILADDRESS VALUES (1, 'c', 'Fixture@example.com', '');
+        """)
+        with mock.patch.object(contacts, "bounded_source_dbs", return_value=["fixture"]), \
+             mock.patch.object(contacts, "contact_source_names", return_value={}), \
+             mock.patch.object(contacts, "open_db", return_value=con):
+            for handle, count in [("+15551234567", 2), ("fixture@example.com", 1)]:
+                _, _, records = contacts.matching_records(handle)
+                self.assertEqual(len(records), 1)
+                self.assertEqual(records[0].get("matchCount"), count)
+                self.assertNotIn("fields", records[0])
+            with mock.patch.object(contacts, "MAX_REPAIR_FIELDS", 1), self.assertRaises(RuntimeError):
+                contacts.matching_records("+15551234567")
+
     def test_candidate_counts_multiple_matching_fields_as_one_card(self):
         records = [{
             "name": "Alex Rivera", "uid": "one", "source": "a", "modified": 2,
-            "photo": False, "fields": [
-                {"id": "field-1", "value": "+15550100001", "label": "mobile"},
-                {"id": "field-2", "value": "5550100001", "label": "home"},
-            ],
+            "photo": False, "matchCount": 2,
         }]
         with mock.patch.object(
             contacts, "matching_records", return_value=("+15550100001", "5550100001", records)
@@ -115,9 +174,9 @@ class ContactResolverTests(unittest.TestCase):
     def test_candidates_exclude_inactive_account_cache_rows(self):
         records = [
             {"name": "Alex Rivera", "uid": "active", "source": "a", "modified": 2,
-             "photo": True, "fields": []},
+             "photo": True, "matchCount": 0},
             {"name": "Mom", "uid": "inactive", "source": "b", "modified": 3,
-             "photo": True, "fields": []},
+             "photo": True, "matchCount": 0},
         ]
         with mock.patch.object(
             contacts, "matching_records", return_value=("+15550100001", "5550100001", records)
@@ -226,17 +285,17 @@ class ContactResolverTests(unittest.TestCase):
                 contacts._cmd_resolve(None)
         run.assert_not_called()
 
-    def test_automation_output_cap_kills_a_producer_before_timeout(self):
-        started = time.monotonic()
+    def test_automation_output_cap_kills_and_reaps_the_producer(self):
         producer = (
-            "import os,time;"
+            "import os,signal;"
             f"os.write(1,b'x'*{contacts.MAX_REPAIR_PROCESS_BYTES + 1});"
-            "time.sleep(10)"
+            "signal.pause()"
         )
-        with self.assertRaisesRegex(RuntimeError, "too much data"):
-            contacts.run_bounded_process([sys.executable, "-c", producer], b"{}")
-        self.assertLess(time.monotonic() - started, 2)
-
+        with mock.patch.object(subprocess.Popen, "kill", autospec=True, side_effect=subprocess.Popen.kill) as kill:
+            with self.assertRaisesRegex(RuntimeError, "too much data"):
+                contacts.run_bounded_process([sys.executable, "-c", producer], b"{}")
+        kill.assert_called()
+        self.assertIsNotNone(kill.call_args.args[0].returncode)
 
 
 class SourceOrderTests(unittest.TestCase):
@@ -255,7 +314,8 @@ class SourceOrderTests(unittest.TestCase):
             return connection
         with mock.patch.object(contacts, "glob", return_value=sorted(counts)), mock.patch.object(
             contacts.os.path, "exists", return_value=False,
-        ), mock.patch.object(contacts, "open_db", side_effect=fake_open):
+        ), mock.patch.object(contacts, "_child_delegate_sources", return_value=set()), \
+             mock.patch.object(contacts, "open_db", side_effect=fake_open):
             ordered = contacts.source_dbs()
         self.assertEqual(ordered, [
             "/AB/Sources/bbb/AddressBook-v22.abcddb",
@@ -265,6 +325,20 @@ class SourceOrderTests(unittest.TestCase):
 
 
 class ContactDetailsTests(unittest.TestCase):
+    def test_selected_card_keeps_its_source_when_another_card_has_a_photo(self):
+        records = [
+            dict(name="Fixture", uid="one", source="a", sourceName="First", modified=1, photo=False),
+            dict(name="Fixture", uid="two", source="b", sourceName="Second", modified=2, photo=True),
+        ]
+        handle = "+15551234567"
+        key = contacts.normalize_resolve_handle(handle)[1]
+        with mock.patch.object(contacts, "matching_records", return_value=(handle, key, records)), \
+             mock.patch.object(contacts, "active_record_uids", return_value={"one", "two"}):
+            token = contacts.card_token(key, "a", "one")
+            _, _, candidate, record, number, account = contacts.selected_card(handle, token)
+        self.assertEqual((record["uid"], number, account), ("one", 1, 1))
+        self.assertEqual(candidate["cards"][number - 1]["sourceName"], "First")
+
     def test_details_resolves_exact_card_and_returns_fields(self):
         token = "sha256:" + "a" * 64
         fields = [{"key": "firstName", "label": "", "value": "Example"}]

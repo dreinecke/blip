@@ -36,6 +36,7 @@ FocusScope {
   }
   function review(thread) {
     if (busy) return
+    selectedCard = null
     var data = metadata(thread)
     var people = Array.isArray(thread.participants) ? thread.participants.slice(0, 64) : []
     data.participants = people.map(function(person) {
@@ -76,10 +77,7 @@ FocusScope {
       ? ["bun", helper.replace(/contact-review\.ts$/, "contact-vcard.ts")]
       : ["bun", helper, operation]
     busy = true
-    worker.stdinEnabled = true
-    worker.running = true
-    worker.write(encoded)
-    worker.stdinEnabled = false
+    worker.startWithInput(encoded)
   }
   function validText(value, maximum) {
     return typeof value === "string" && value.length <= maximum
@@ -113,7 +111,7 @@ FocusScope {
   }
   Keys.onEscapePressed: back()
 
-  Process {
+  InputProcess {
     id: worker
     property bool received: false
     stdout: StdioCollector { onStreamFinished: root.consume(text.trim()) }

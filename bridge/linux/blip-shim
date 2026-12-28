@@ -1,22 +1,5 @@
 #!/usr/bin/env bash
-# blip-shim — the Linux side of Blip's Mac bridge. Installed under three
-# names (imsg, imsg-send, contacts); dispatches on its own basename and execs
-# the matching tool on the Mac over ssh.
-#
-# iMessage is macOS-only: chat.db is TCC-protected and AppleScript send needs
-# Messages.app, so every query and send proxies to the Mac. sshd on macOS
-# inherits Full Disk Access + Automation consent (cron does not), which is
-# what makes a plain ssh session a working transport.
-#
-# Config: ~/.config/blip/bridge.conf (written by scripts/blip-setup), parsed
-# key=value — keys: host (ssh target), key (dedicated identity, default
-# ~/.ssh/blip_ed25519; absent → general ssh), remote_bin (dir on the Mac
-# holding the tools; default ~/.blip/bin), python (default python3),
-# automation (on|off — read by the plugin, not the shim), hide_spam /
-# hide_unknown (on|off — injected as imsg flags; default off).
-#
-# The connectivity probe MUST be `ssh -n`: a bare probe eats stdin and
-# silently empties `imsg-send --file-stdin` payloads (learned the hard way).
+# Invariant: The probe needs ssh -n so the remote tool receives the entire stdin payload.
 set -euo pipefail
 
 CONF="${BLIP_BRIDGE_CONF:-$HOME/.config/blip/bridge.conf}"
@@ -59,10 +42,7 @@ case "$tool" in
   *) echo "blip-shim: unknown tool name '$tool' (install as imsg, imsg-send, or contacts)" >&2; exit 64 ;;
 esac
 
-# With the dedicated key (blip-setup enrolls it as restrict,command=blip-dispatch)
-# the Mac side can ONLY run the bridge tools, so the remote command is bare and
-# the probe is dispatch's "ping". The key gets its own ControlMaster socket:
-# sharing the general key's master would silently bypass the forced command.
+# Invariant: The restricted command needs its own ControlMaster socket to keep dispatch enforced.
 imsg_flags=()
 if [[ "$tool" == imsg ]]; then
   case "${hide_spam,,}" in on|yes|true|1) imsg_flags+=(--hide-spam) ;; esac

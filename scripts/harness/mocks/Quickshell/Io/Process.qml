@@ -6,6 +6,10 @@ import "Fixture.mjs" as Fixture
 Item {
   id: proc
   property var command: []
+  property bool automatic: true
+  property bool exitFirst: false
+  property bool missing: false
+  property string input: ""
   property bool running: false
   property bool stdinEnabled: false
   property string lastErr: ""
@@ -14,14 +18,45 @@ Item {
   property string reply: ""
   signal started()
   signal exited(int exitCode, int exitStatus)
+  onAutomaticChanged: if (!automatic) respond.stop()
+  function endStreams(output, error) {
+    if (stdout) { stdout.text = output; stdout.streamFinished() }
+    if (stderr) { stderr.text = error || ""; stderr.streamFinished() }
+  }
+  function reportExit(code) {
+    exited(code || 0, 0)
+    running = false
+  }
+  // Quickshell 0.3.2 ends both streams before it reports the exit.
+  function finish(output, code, error) {
+    respond.stop()
+    if (!exitFirst) {
+      endStreams(output, error)
+      reportExit(code)
+      return
+    }
+    reportExit(code)
+    lateStreams.output = output
+    lateStreams.error = error || ""
+    lateStreams.restart()
+  }
   function scriptTail() { return String((command || [])[1] || "").split("/").pop() }
   function write(data) {
+    if (missing) return
+    if (!running || !stdinEnabled) throw new Error("stdin is not open")
+    input += String(data)
     // names the process so assertions can bind the message text to the SEND's
     // stdin, not to the spellchecker's (which also writes the compose text).
     console.error("MOCK stdin→" + scriptTail() + ": " + String(data))
   }
   onRunningChanged: {
     if (!running) return
+    // Quickshell reports a program it cannot start only as no longer running.
+    if (missing) {
+      running = false
+      return
+    }
+    input = ""
     started()
     var argv = command || []
     var script = String(argv[1] || "")
@@ -32,16 +67,18 @@ Item {
     } else {
       reply = ""
     }
-    respond.restart()
+    if (automatic) respond.restart()
+  }
+  Timer {
+    id: lateStreams
+    property string output: ""
+    property string error: ""
+    interval: 30
+    onTriggered: proc.endStreams(output, error)
   }
   Timer {
     id: respond
     interval: 30
-    onTriggered: {
-      if (proc.stdout) { proc.stdout.text = proc.reply; proc.stdout.streamFinished() }
-      if (proc.stderr) { proc.stderr.text = ""; proc.stderr.streamFinished() }
-      proc.running = false
-      proc.exited(0, 0)
-    }
+    onTriggered: proc.finish(proc.reply)
   }
 }

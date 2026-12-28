@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
-import { CACHE_DIR, bakeOrientation, cacheFileName, exifOrientation, fetchAttachment, imageMetrics, isImageMime, jpegtranArgs, lruEvictions, sanitizeName, wantsJpeg } from "./fetch";
-import { extFor, existingLocalFile, firstFileUri, localFileFromPayload, pickFileType, pickImageType, snapshotClipboard } from "./paste";
+import { CACHE_DIR, bakeOrientation, cacheFileName, exifOrientation, fetchAttachment, imageMetrics, jpegtranArgs, lruEvictions, sanitizeName, wantsJpeg } from "./fetch";
+import { DRAFT_DIR, extFor, existingLocalFile, firstFileUri, localFileFromPayload, pickFileType, pickImageType, snapshotClipboard } from "./paste";
 import { resolveTarget, sendFile } from "./send-file";
 import { linkHost, linkify, normalizeLink, selectThread } from "./thread";
 import {
@@ -15,7 +15,7 @@ import {
   sniffImage,
 } from "./linkpreview";
 import { AVATAR_DIR, AVATAR_NONE_TTL_MS, AVATAR_TTL_MS, avatarArgs, avatarKey, fetchAvatar } from "./avatar";
-import { readFileSync, writeFileSync, unlinkSync, utimesSync, mkdtempSync, mkdirSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync, unlinkSync, utimesSync, mkdtempSync, mkdirSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -554,6 +554,20 @@ describe("paste type picking", () => {
     expect(snap.path).toBe(file);
     unlinkSync(file);
   });
+
+  test("a pasted picture sweeps old ones, but not one that still has to be sent", () => {
+    expect(DRAFT_DIR.startsWith(join(tmpdir(), "blip-test-run-"))).toBe(true);
+    mkdirSync(DRAFT_DIR, { recursive: true });
+    const [old, kept] = ["old.png", "kept.png"].map((name) => join(DRAFT_DIR, name)) as [string, string];
+    for (const file of [old, kept]) {
+      writeFileSync(file, "x");
+      utimesSync(file, 0, 0);
+    }
+    const runner = ((_cmd: string, args: string[]) => args.includes("--list-types")
+      ? { status: 0, stdout: "image/png\n" } : { status: 0, stdout: Buffer.from("x") }) as never;
+    expect(snapshotClipboard(runner, [kept]).kind).toBe("image");
+    expect([existsSync(old), existsSync(kept)]).toEqual([false, true]);
+  });
 });
 
 describe("rich-link cards", () => {
@@ -810,7 +824,7 @@ describe("the contact graph never rides argv", () => {
     // readable by any process here through `ps` — the same reason message text
     // has never travelled that way.
     expect(panelSrc).toContain('"--recency-stdin"');
-    expect(panelSrc).toContain("contactProc.write(root.threadRecencyJson())");
+    expect(panelSrc).toContain("contactProc.startWithInput(root.threadRecencyJson())");
     expect(panelSrc).not.toContain("root.contactScript, q, threadRecencyJson()");
   });
 

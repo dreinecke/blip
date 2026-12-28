@@ -667,7 +667,8 @@ describe("pending sends (the bubble drawn before the Mac writes the row)", () =>
     const r = withPendingSends([landed], twice, today, DEFAULT_FORMATS, now);
     expect(r.bubbles).toHaveLength(2);
     expect(r.bubbles[1]!.pending).toBe(true);
-    expect(r.pending).toEqual([twice[1]]);
+    expect(r.pending).toMatchObject([twice[1]]);
+    expect(withPendingSends([landed], r.pending, today, DEFAULT_FORMATS, now).pending).toHaveLength(1);
   });
 
   test("an identical message from yesterday does not resolve today's send", () => {
@@ -675,6 +676,34 @@ describe("pending sends (the bubble drawn before the Mac writes the row)", () =>
     const r = withPendingSends([old], [send()], today, DEFAULT_FORMATS, now);
     expect(r.bubbles).toHaveLength(2);
     expect(r.bubbles[1]!.pending).toBe(true);
+  });
+
+  test("a delivered row resolves only one duplicate across reloads and reordering", () => {
+    const delivered = (guid: string) => decorate([msg({ guid, from_me: true, text: "ok", ts: send().ts })], today)[0]!;
+    const pair = ["first", "second"].map(localId => send({ text: "ok", localId }));
+    const first = withPendingSends([delivered("one")], pair, today, DEFAULT_FORMATS, now);
+    const again = withPendingSends([real(), delivered("one")], parsePendingSends(JSON.stringify(first.pending)), today, DEFAULT_FORMATS, now);
+    expect(again.pending.map(send => send.localId)).toEqual(["second"]);
+    const both = withPendingSends([delivered("two"), delivered("one")], again.pending, today, DEFAULT_FORMATS, now);
+    expect(both.pending).toEqual([]);
+  });
+
+  const withoutIdentity = (text: string, over: Partial<ImsgMessage> = {}) =>
+    decorate([msg({ from_me: true, text, ts: send().ts, ...over })], today)[0]!;
+  test.each([
+    ["another message", withoutIdentity("hello")],
+    ["an identical message that was unsent", withoutIdentity("ok", { retracted: true })],
+  ])("%s that leaves the window does not free the delivered row beside it", (_, neighbour) => {
+    const delivered = withoutIdentity("ok");
+    const pair = ["first", "second"].map(localId => send({ text: "ok", localId }));
+    for (const rows of [[neighbour, delivered], [delivered, neighbour]]) {
+      const first = withPendingSends(rows, pair, today, DEFAULT_FORMATS, now);
+      expect(first.pending.map(item => item.localId)).toEqual(["second"]);
+      const reload = withPendingSends([delivered], first.pending, today, DEFAULT_FORMATS, now);
+      expect(reload.pending.map(item => item.localId)).toEqual(["second"]);
+      const both = withPendingSends([delivered, withoutIdentity("ok")], reload.pending, today, DEFAULT_FORMATS, now);
+      expect(both.pending).toEqual([]);
+    }
   });
 
   test("a Mac timestamp a little behind the Linux clock still resolves", () => {
@@ -775,6 +804,7 @@ describe("loadThread across a person fold", () => {
     expect(r.ok).toBe(true);
     expect(r.online).toBe(true);
     expect(r.bubbles).toHaveLength(1);
+    expect(r.partial).toBe(true);
   });
 
   test("every bridge down still reports offline once, not once per member", () => {

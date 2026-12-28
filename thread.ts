@@ -24,6 +24,7 @@ import {
   type Tapback,
 } from "./collector";
 import { bridgeFor } from "./source";
+import { deliveryKeys } from "./send-state";
 import { effectiveAliasMap } from "./person-fold.ts";
 export { dedupeSelfEcho };
 
@@ -55,6 +56,7 @@ export function linkHost(url: string): string {
 export const GROUP_GAP_MINUTES = 15;
 
 export interface Bubble {
+  messageId?: string;
   ts: string;
   from_me: boolean;
   name: string;
@@ -106,10 +108,19 @@ export interface Bubble {
 
 /** A send in flight: what was typed, where, and when Enter was pressed
  *  (local "YYYY-MM-DD HH:MM:SS"). Lives in BarWidget memory only. */
-export interface PendingSend { chat: string; text: string; ts: string; localId?: string; failed?: boolean; failureReason?: string }
+export interface PendingSend {
+  chat: string;
+  text: string;
+  ts: string;
+  localId?: string;
+  failed?: boolean;
+  failureReason?: string;
+  matchedRows?: string[];
+}
 
 export interface ThreadOutput {
   ok: boolean;
+  partial?: boolean;
   online: boolean;
   error: string;
   bubbles: Bubble[];
@@ -262,6 +273,7 @@ export function decorate(msgs: ImsgMessage[], today: string, formats = DEFAULT_F
       minutesBetween(m.ts, next.ts) > GROUP_GAP_MINUTES;
 
     out.push({
+      messageId: m.guid || (m.id == null ? undefined : String(m.id)),
       ts: m.ts,
       from_me: m.from_me,
       name: m.name ?? m.handle ?? "",
@@ -390,41 +402,51 @@ export function pendingBubble(prev: Bubble | undefined, send: PendingSend, today
   return { bubble, prev: prev && !groupStart ? { ...prev, groupEnd: false, time: "" } : prev };
 }
 
-/**
- * Fold sends in flight into a freshly loaded thread. A pending send is
- * RESOLVED by a real bubble of yours with the same text that is not older
- * than the send (minus clock skew) — each real bubble resolves one send, so
- * "ok" twice waits for two rows. Unresolved sends are appended as pending
- * bubbles, oldest first; ones older than PENDING_MAX_AGE_MS are dropped.
- * Returns the merged list and what is still outstanding.
- */
-export function withPendingSends(bubbles: Bubble[], pending: PendingSend[], today: string, formats = DEFAULT_FORMATS, now = Date.now()): { bubbles: Bubble[]; pending: PendingSend[] } {
-  const live = pending
-    .filter((p) => Number.isFinite(stampMs(p.ts)) && (p.failed === true || now - stampMs(p.ts) <= PENDING_MAX_AGE_MS))
-    .sort((a, b) => (a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : 0));
-  if (live.length === 0) return { bubbles, pending: [] };
-  const taken = new Set<number>();
+function matchingDelivery(
+  send: PendingSend,
+  bubbles: Bubble[],
+  keys: string[],
+  taken: Set<string>,
+): string | undefined {
+  if (send.failed === true) return;
+  const text = send.text.trim();
+  const earliest = stampMs(send.ts) - PENDING_SKEW_MS;
+  for (let index = bubbles.length - 1; index >= 0; index--) {
+    const bubble = bubbles[index]!;
+    if (!bubble.from_me || bubble.retracted || bubble.pending || taken.has(keys[index]!)) continue;
+    if (bubble.text !== text || stampMs(bubble.ts) < earliest) continue;
+    return keys[index];
+  }
+}
+
+function outstandingSends(bubbles: Bubble[], live: PendingSend[]): PendingSend[] {
+  // Invariant: A delivery can only resolve one send across successive reloads.
+  const taken = new Set(live.flatMap(send => send.matchedRows ?? []));
+  const keys = deliveryKeys(bubbles);
   const open: PendingSend[] = [];
-  for (const p of live) {
-    // Invariant: A rejected attempt is not resolved by an older identical message.
-    if (p.failed === true) { open.push(p); continue; }
-    const want = p.text.trim();
-    let hit = -1;
-    for (let i = bubbles.length - 1; i >= 0; i--) {
-      const b = bubbles[i]!;
-      if (taken.has(i) || !b.from_me || b.retracted || b.pending) continue;
-      if (b.text !== want || stampMs(b.ts) < stampMs(p.ts) - PENDING_SKEW_MS) continue;
-      hit = i; break;
-    }
-    if (hit >= 0) taken.add(hit); else open.push(p);
+  for (const send of live) {
+    const delivery = matchingDelivery(send, bubbles, keys, taken);
+    if (delivery === undefined) open.push(send);
+    else taken.add(delivery);
   }
-  const out = bubbles.slice();
-  for (const p of open) {
-    const { bubble, prev } = pendingBubble(out[out.length - 1], p, today, formats);
-    if (prev && out.length) out[out.length - 1] = prev;
-    out.push(bubble);
+  const matchedRows = [...taken];
+  return open.map(send => send.failed || !matchedRows.length ? send : { ...send, matchedRows });
+}
+
+export function withPendingSends(bubbles: Bubble[], pending: PendingSend[], today: string, formats = DEFAULT_FORMATS, now = Date.now()): { bubbles: Bubble[]; pending: PendingSend[] } {
+  const live = pending.filter(send => {
+    const sentAtMs = stampMs(send.ts);
+    return Number.isFinite(sentAtMs) && (send.failed === true || now - sentAtMs <= PENDING_MAX_AGE_MS);
+  }).sort((first, second) => first.ts < second.ts ? -1 : first.ts > second.ts ? 1 : 0);
+  if (!live.length) return { bubbles, pending: [] };
+  const open = outstandingSends(bubbles, live);
+  const merged = bubbles.slice();
+  for (const send of open) {
+    const { bubble, prev } = pendingBubble(merged[merged.length - 1], send, today, formats);
+    if (prev) merged[merged.length - 1] = prev;
+    merged.push(bubble);
   }
-  return { bubbles: out, pending: open };
+  return { bubbles: merged, pending: open };
 }
 
 /** `--pending-stdin`: the view's in-flight sends, JSON on stdin (message
@@ -561,7 +583,7 @@ export function loadThread(
     };
   }
   const msgs = selectThread(rows, chat, group, limit, state.selfChats, effective);
-  return { ok: true, online: true, error: "", bubbles: decorate(msgs, today, formats) };
+  return { ok: true, online: true, partial: sawUnreachable || error !== "", error: "", bubbles: decorate(msgs, today, formats) };
 }
 
 /**

@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import {
   Waha, attachmentsOf, bodyText, chatId, chatName, chatOf, contactJid, explain,
   fromStamp, handleFromJid, isSkippableChat, isWhatsAppChat, isWhatsAppGroup,
@@ -6,6 +6,9 @@ import {
   senderName, toChatInfo, toMessage, toStamp,
 } from "./waha";
 import type { WaChatSummary, WaMessage } from "./waha";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 // A direct message of Dave's own, shaped as WAHA 2026.8.1/GOWS returns it.
 const OUTBOUND: WaMessage = {
@@ -452,5 +455,183 @@ describe("attachment resampling", () => {
       .toBe("original");
     expect(resample(Buffer.from("original"), 1600, () => { throw new Error("no magick"); }).toString())
       .toBe("original");
+  });
+});
+
+describe("keyword history", () => {
+  const room = (count: number) => Array.from({length: count}, (_, index) => ({id: "room" + index + "@c.us"}));
+
+  test("finds older messages and later chats beyond both page limits", async () => {
+    const { keywordHistory } = await import("./waha");
+    const chats = Array.from({length: 501}, (_, index) => ({id: "room" + index + "@c.us"}));
+    const messages = Array.from({length: 201}, (_, index) => ({ id: String(index), body: index === 200 ? "Sample" : "other" }));
+    const result = await keywordHistory({
+      status: async () => "WORKING",
+      overview: async (limit, offset = 0) => chats.slice(offset, offset + limit),
+      messages: async (chat, limit, {offset = 0} = {}) => chat === chats[500]!.id
+        ? messages.slice(offset, offset + limit) : [],
+    }, ["sample"]);
+    expect(result).toEqual({ complete: true, matches: [{chat: chats[500]!.id, index: 0}] });
+  });
+
+  test("one failed chat or a stopped session makes the scan incomplete", async () => {
+    const { keywordHistory } = await import("./waha");
+    const bridge = {
+      status: async () => "WORKING",
+      overview: async (_limit: number, offset = 0) => offset ? [] : [{id: "a@c.us"}, {id: "b@c.us"}],
+      messages: async (chat: string) => {
+        if (chat === "b@c.us") throw Error("offline");
+        return [{id: "one", body: "sample"}];
+      },
+    };
+    expect(await keywordHistory(bridge, ["sample"])).toEqual({complete: false, matches: [{chat: "a@c.us", index: 0}]});
+    expect((await keywordHistory({...bridge, status: async () => "STOPPED"}, ["sample"])).complete).toBe(false);
+  });
+
+  test("a chat that never answers does not keep the others from being searched", async () => {
+    const { keywordHistory } = await import("./waha");
+    const waha = new Waha(CONF, (url, init) => {
+      if (url.includes("room3%40c.us/messages")) return new Promise((_, reject) => {
+        init.signal?.addEventListener("abort", () => reject(init.signal.reason));
+      });
+      const { pathname, searchParams } = new URL(url);
+      const body = pathname.startsWith("/api/sessions/") ? { status: "WORKING" }
+        : Number(searchParams.get("offset")) ? []
+        : pathname.endsWith("/overview") ? room(12) : [{ id: "one", body: "sample" }];
+      return Promise.resolve({ ok: true, json: async () => body });
+    });
+    const limit = spyOn(AbortSignal, "timeout").mockImplementation(() => {
+      const controller = new AbortController();
+      setImmediate(() => controller.abort(new Error("no answer in time")));
+      return controller.signal;
+    });
+    try {
+      const result = await Promise.race([keywordHistory(waha, ["sample"]), Bun.sleep(2000).then(() => "still waiting")]);
+      const searched = room(12).filter(chat => chat.id !== "room3@c.us");
+      expect(result).toEqual({ complete: false, matches: searched.map(chat => ({ chat: chat.id, index: 0 })) });
+    } finally {
+      limit.mockRestore();
+    }
+  });
+
+  test("a chat that fails halfway keeps what its earlier pages held", async () => {
+    const { keywordHistory } = await import("./waha");
+    const page = Array.from({length: 200}, (_, index) => ({id: String(index), body: index ? "other" : "sample"}));
+    const reported: unknown[] = [];
+    const result = await keywordHistory({
+      status: async () => "WORKING",
+      overview: async (_limit, offset = 0) => offset ? [] : [{id: "a@c.us"}],
+      messages: async (_chat, _limit, {offset = 0} = {}) => {
+        if (offset) throw Error("offline");
+        return page;
+      },
+    }, ["sample", "absent"], found => reported.push(...found));
+    expect(result).toEqual({complete: false, matches: [{chat: "a@c.us", index: 0}]});
+    expect(reported).toEqual(result.matches);
+  });
+
+  test("the scan prints a match while another chat still keeps it waiting", async () => {
+    const release = Promise.withResolvers<void>();
+    const gateway = Bun.serve({hostname: "127.0.0.1", port: 0, async fetch(request) {
+      const {pathname, searchParams} = new URL(request.url);
+      if (pathname.startsWith("/api/sessions/")) return Response.json({status: "WORKING"});
+      if (Number(searchParams.get("offset"))) return Response.json([]);
+      if (pathname.endsWith("/overview")) return Response.json([{id: "stuck@c.us"}, {id: "a@c.us"}]);
+      if (pathname.includes("stuck")) await release.promise;
+      return Response.json([{id: "one", body: "sample"}]);
+    }});
+    const home = mkdtempSync(join(tmpdir(), "blip-scan-"));
+    mkdirSync(join(home, ".config", "blip"), {recursive: true});
+    writeFileSync(join(home, ".config", "blip", "bridge.conf"), `waha_url=http://127.0.0.1:${gateway.port}\nwaha_key=fixture\n`);
+    const scan = Bun.spawn([process.execPath, join(import.meta.dir, "wa.ts"), "--json", "search", "--stdin", "--history"], {
+      stdin: new Blob(['["sample"]']), stdout: "pipe", env: {HOME: home, PATH: ""},
+    });
+    try {
+      const reader = scan.stdout.getReader();
+      const first = new TextDecoder().decode((await reader.read()).value);
+      expect(JSON.parse(first)).toEqual({matches: [{chat: "a@c.us", index: 0}]});
+      release.resolve();
+      let rest = "";
+      for (let part = await reader.read(); !part.done; part = await reader.read()) rest += new TextDecoder().decode(part.value);
+      expect(rest.trim().split("\n").map(line => JSON.parse(line))).toEqual([
+        {matches: [{chat: "stuck@c.us", index: 0}]}, {complete: true, matches: []},
+      ]);
+    } finally {
+      release.resolve();
+      scan.kill();
+      await scan.exited;
+      gateway.stop(true);
+      rmSync(home, {recursive: true, force: true});
+    }
+  });
+
+  const talk = (count: number, last = "sample") =>
+    Array.from({length: count}, (_, index) => ({id: String(index), body: index === count - 1 ? last : "other"}));
+
+  test("a page shorter than the one asked for is not the end", async () => {
+    const { keywordHistory } = await import("./waha");
+    const chats = room(7);
+    const messages = talk(7);
+    const requests: string[] = [];
+    const result = await keywordHistory({
+      status: async () => "WORKING",
+      overview: async (_limit, offset = 0) => { requests.push("chats " + offset); return chats.slice(offset, offset + 3); },
+      messages: async (chat, _limit, {offset = 0} = {}) => {
+        if (chat !== chats[6]!.id) return [];
+        requests.push("messages " + offset);
+        return messages.slice(offset, offset + 3);
+      },
+    }, ["sample", "absent"]);
+    expect(result).toEqual({complete: true, matches: [{chat: chats[6]!.id, index: 0}]});
+    expect(requests).toEqual(["chats 0", "chats 3", "chats 6", "messages 0", "messages 3", "messages 6", "messages 7", "chats 7"]);
+  });
+
+  test("a gateway that ignores the offset is never recorded as searched to the end", async () => {
+    const { keywordHistory } = await import("./waha");
+    const chats = room(500);
+    const messages = talk(200);
+    const requests = {overview: 0, messages: 0};
+    const looked = {status: async () => "WORKING", overview: async (_limit: number, offset = 0) => chats.slice(offset),
+      messages: async (_chat: string, _limit: number, {offset = 0} = {}) => messages.slice(offset)};
+    const found = chats.map(chat => ({chat: chat.id, index: 0}));
+    const chatsRepeat = {...looked, overview: async () => { requests.overview++; return chats; }};
+    expect(await keywordHistory(chatsRepeat, ["sample", "absent"])).toEqual({complete: false, matches: found});
+    const messagesRepeat = {...looked, messages: async () => { requests.messages++; return messages; }};
+    expect(await keywordHistory(messagesRepeat, ["sample", "absent"])).toEqual({complete: false, matches: found});
+    expect(requests).toEqual({overview: 2, messages: 1000});
+    expect((await keywordHistory(looked, ["sample", "absent"])).complete).toBe(true);
+  });
+
+  test("rows that moved down a page while it was read are neither the end nor a repeated page", async () => {
+    const { keywordHistory } = await import("./waha");
+    const messages = talk(6);
+    const arrivals = [{id: "new1", body: "other"}, {id: "new2", body: "other"}];
+    const shifted = (arrived: number) => [...arrivals.slice(0, arrived), ...messages];
+    const pages = [shifted(0).slice(0, 3), shifted(1).slice(3, 6), shifted(1).slice(6, 9), shifted(2).slice(7, 10)];
+    const result = await keywordHistory({
+      status: async () => "WORKING",
+      overview: async (_limit, offset = 0) => offset ? [] : [{id: "a@c.us"}],
+      messages: async () => pages.shift()!,
+    }, ["sample", "absent"]);
+    expect(result).toEqual({complete: true, matches: [{chat: "a@c.us", index: 0}]});
+    expect(pages).toEqual([]);
+  });
+
+  test("a message without an id is searched and does not fail its chat", async () => {
+    const { keywordHistory } = await import("./waha");
+    const scan = (messages: object[]) => keywordHistory({
+      status: async () => "WORKING",
+      overview: async (_limit, offset = 0) => offset ? [] : [{id: "a@c.us"}],
+      messages: async (_chat, _limit, {offset = 0} = {}) => messages.slice(offset) as WaMessage[],
+    }, ["sample", "absent"]);
+    const matches = [{chat: "a@c.us", index: 0}];
+    expect(await scan([{body: "sample"}, {id: "one", body: "other"}])).toEqual({complete: true, matches});
+    expect(await scan([{body: "sample"}])).toEqual({complete: false, matches});
+    const capped = [[{id: "one", body: "other"}], [{body: "sample"}], []];
+    expect(await keywordHistory({
+      status: async () => "WORKING",
+      overview: async (_limit, offset = 0) => offset ? [] : [{id: "a@c.us"}],
+      messages: async () => capped.shift()! as WaMessage[],
+    }, ["sample", "absent"])).toEqual({complete: false, matches});
   });
 });

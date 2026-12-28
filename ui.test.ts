@@ -4,6 +4,7 @@ import { parseUiFontSize, scaleFontPx } from "./ui-font";
 
 // Algorithm: The renderer moved from Panel.qml into BlipView.qml in 1.8.0 (shared with the app window).
 const panel = readFileSync(new URL("./BlipView.qml", import.meta.url), "utf8");
+const outbox = readFileSync(new URL("./Outbox.qml", import.meta.url), "utf8");
 // Invariant: C-006: the always-on machinery (poller, watchers, toasts, codes, IPC, the
 // app window) moved from BarWidget.qml into Service.qml, Omarchy's service
 // singleton, so a hidden bar icon cannot switch the app off. Most invariants
@@ -12,6 +13,7 @@ const panel = readFileSync(new URL("./BlipView.qml", import.meta.url), "utf8");
 const service = readFileSync(new URL("./Service.qml", import.meta.url), "utf8");
 const barWidget = readFileSync(new URL("./BarWidget.qml", import.meta.url), "utf8");
 const widget = service + "\n" + barWidget;
+const panelHostFile = readFileSync(new URL("./Panel.qml", import.meta.url), "utf8");
 const window = readFileSync(new URL("./BlipWindow.qml", import.meta.url), "utf8");
 
 function handleTextKeySource() {
@@ -81,27 +83,28 @@ describe("QML safety invariants", () => {
   });
 
   test("send completion owns immutable chat and draft context", () => {
-    expect(panel).toContain("var completedChat = root.sendChat");
-    expect(panel).toContain("var completedStamp = root.sendStamp");
+    expect(service).toContain("readonly property Outbox outbox: Outbox {}");
+    expect(outbox).toContain("outbox.completed(sent, reason)");
     // Invariant: the field clears as Enter is pressed; a failure puts the words back
     // only when nothing newer has been typed
-    expect(panel).toContain("if (composeField.text === \"\") composeField.text = completedText");
+    expect(panel).toContain('if (job.owner === root && composeField.text === "" && !drafts[job.chat]) composeField.text = job.text');
   });
 
   test("a send shows its bubble at once and reloads carry the in-flight ledger on stdin", () => {
     expect(panel).toContain("root.bubbles = root.appendPendingBubble(root.bubbles, text, stamp, localId)");
-    expect(panel).toContain("root.pendingSends = root.pendingSends.concat([{ chat: chat, text: text, ts: stamp, localId: localId }])");
+    expect(outbox).toContain("pending = pending.concat([{ chat: job.chat, text: job.text, ts: job.stamp,");
+    expect(panel).toContain("matchedRows: SendState.priorDeliveries(root.bubbles, text)");
     expect(panel).toContain('"--pending-stdin"');
-    expect(panel).toContain("threadProc.write(JSON.stringify(pending))");
-    expect(panel).toContain("root.failPending(completedChat, completedId, reason, completedText, completedStamp)");
+    expect(panel).toContain("threadProc.startWithInput(JSON.stringify(pending))");
+    expect(outbox).toContain("SendState.markSendFailed(outbox.pending, sent.localId, reason,");
     expect(panel).toContain('modelData.pending === true ? "Sending…"');
     // Invariant: the read watermark never takes a pending bubble's local-clock stamp
-    expect(panel).toContain("if (list[k].pending === true) continue");
+    expect(qmlFunction("applySnapshot")).toContain("SendState.seenThrough(rows, snapshot.partial === true)");
   });
 
   test("message text leaves this machine on stdin, never in argv (audit #4)", () => {
     expect(panel).toContain('"--text-stdin"');
-    expect(panel).toContain("sendProc.write(job.text)");
+    expect(outbox).toContain("sender.startWithInput(job.text)");
     expect(panel).not.toContain('["--yes", "--", text]');
   });
 
@@ -123,7 +126,7 @@ describe("QML safety invariants", () => {
   });
 
   test("a link you SEND opens the sheet too, and the app button asks the host", () => {
-    expect(panel).toContain("var sentUrls = root.allUrls(completedText)");   // every link of the message
+    expect(panel).toContain("var sentUrls = root.allUrls(job.text)");
     expect(panel).toContain("root.openShare(sentUrls, true)");
     expect(panel).toContain("function openApp()");
     expect(panel).toContain('hostWidget.showApp()');
@@ -136,9 +139,10 @@ describe("QML safety invariants", () => {
     // that used to repeat the action is gone. What must not come back is a KEY
     // in one: SUPER+M is an optional binding from the README, and Omarchy's
     // own tooltips name no keys.
-    expect(panel).toContain("iconText: openAppMetrics.text");
+    expect(panel).toContain("text: button.iconText");
+    expect(panel.match(/HeaderButton \{/g)).toHaveLength(3);
     // Invariant: The shell's own icon set (Nerd Font Material), not an emoji.
-    expect(panel).toContain('text: "\\u{F03CC} App"');
+    expect(panel).toContain('iconText: "\\u{F03CC} App"');
     expect(panel).not.toContain('tooltipText: "SUPER+M"');
   });
 
@@ -149,7 +153,7 @@ describe("QML safety invariants", () => {
     expect(panel).not.toContain('if (handle === "" || isGroupId(handle)) return');
     expect(panel).toContain('avatarProc.command = ["bun", root.avatarScript, "--retry", avatarProc.handle]');
     expect(panel).toContain("function retryBareAvatars()");
-    expect(panel).toContain("onSurfaceOpenChanged: if (surfaceOpen) root.retryBareAvatars()");
+    expect(panel).toContain("if (surfaceOpen) root.retryBareAvatars()");
   });
 
   test("ui_font_size scales Blip text without touching Omarchy", () => {
@@ -170,8 +174,8 @@ describe("QML safety invariants", () => {
 
   test("share sheet: right-click a link, URL on stdin, never argv", () => {
     expect(panel).toContain("function openShare(u, auto)");
-    expect(panel).toContain("qrProc.write(u)");
-    expect(panel).toContain("sendShareProc.write(u)");
+    expect(panel).toContain("qrProc.startWithInput(url)");
+    expect(panel).toContain("sendShareProc.startWithInput(url)");
     expect(panel).toContain('localsend --headless send "$2"');
     expect(panel).toContain('onTapped: root.openShare(String(linkCard.link.url || ""))');
     expect(panel).toContain('if (shareUrl !== "") { closeShare(); return true }');
@@ -240,10 +244,11 @@ describe("QML safety invariants", () => {
   test("read marks are queued and only applied after a successful load", () => {
     expect(widget).toContain("property var refreshQueue: []");
     expect(widget).not.toContain("property var queued: null");
-    const success = panel.indexOf("if (d.ok === true)");
-    const mark = panel.indexOf("markRead(root.threadRunningChat, seen)");
-    expect(success).toBeGreaterThan(-1);
-    expect(mark).toBeGreaterThan(success);
+    const snapshot = qmlFunction("applySnapshot");
+    expect(snapshot).toMatch(/if \(snapshot.ok !== true\) \{[^}]*return/);
+    const ready = snapshot.indexOf('setThreadState("ready", seen)');
+    expect(ready).toBeGreaterThan(-1);
+    expect(snapshot.indexOf("markRead(threadRunningChat, seen)")).toBeGreaterThan(ready);
   });
 
   test("app window routes n, slash, digits, and Esc through catch helpers", () => {
@@ -282,12 +287,12 @@ describe("QML safety invariants", () => {
   });
 
   test("conversation search is scheduled from the field text, people first", () => {
-    expect(panel).toContain("if (q !== searchQueryRan) searchSeq++");
+    expect(panel).toContain("onTextEdited: root.scheduleSearch(text.trim())");
     expect(panel).toContain("function scheduleSearch");
     expect(panel).toContain("function conversationHits");
     expect(panel).toContain("id: searchWatch");
-    expect(panel).toContain("function threadIdentitiesJson");
-    expect(panel).toContain("searchProc.write(JSON.stringify({ query: q, threads: JSON.parse(threadIdentitiesJson()) }))");
+    expect(panel).toContain("function searchThreads");
+    expect(panel).toContain("searchProc.startWithInput(JSON.stringify({ query: query, threads: searchThreads() }))");
     expect(panel).toContain("onAccepted: root.acceptSearchField()");
   });
 
@@ -295,7 +300,7 @@ describe("QML safety invariants", () => {
     expect(panel).toContain("function scheduleContactSearch");
     expect(panel).toContain("function newFieldQuery");
     expect(panel).toContain("id: newSearchWatch");
-    expect(panel).toContain("running: root.newMode");
+    expect(panel).toContain("onTextEdited: root.scheduleContactSearch(text.trim())");
     expect(panel).toContain("newSearchTimer.restart()");
     expect(panel).not.toContain("forceLayout");
     expect(panel.indexOf("onAccepted: root.acceptNewField()")).toBeGreaterThan(-1);
@@ -409,7 +414,6 @@ describe("QML safety invariants", () => {
     expect(service).not.toContain("panelHost.panelLoader");
     // Invariant: (2) Panel identity (Omarchy's owner / switchPanelFrom) is the BAR
     // WIDGET, while message state comes from the service — two properties.
-    const panelHostFile = readFileSync(new URL("./Panel.qml", import.meta.url), "utf8");
     expect(panelHostFile).toContain("property var barHost: null");
     expect(panelHostFile).toContain("readonly property var barIdentity: barHost || root");
     expect(barWidget).toContain("target.barHost = root");
@@ -431,7 +435,7 @@ describe("QML safety invariants", () => {
     // Invariant: Two writers of flick.contentY would drift on the bottom-stick, which
     // gates the deferred push reload; the wheel handler must go through it.
     expect(qmlFunction("scrollConversation")).toContain("flick.stick = flick.contentY >= max - 4");
-    expect(panel).toContain("root.scrollConversation(-d)");
+    expect(panel).toContain("root.scrollConversation(-delta)");
     expect(panel.split("flick.stick = flick.contentY >= max - 4").length - 1).toBe(1);
     expect(panel).not.toContain("var atLineStart");
     expect(panel).not.toContain("conversationStep");
@@ -449,7 +453,7 @@ describe("QML safety invariants", () => {
   test("draft navigation keeps normal caret movement and clears history selection", () => {
     // Invariant: The selection is a target for actions; it must never outlive the rows
     // it indexes (a reload renumbers them) and Esc must drop it before leaving.
-    expect(panel).toContain("onBubblesChanged: clearBubbleCursor()");
+    expect(panel).toMatch(/onBubblesChanged:\s*\{\s*clearBubbleCursor\(\)/);
     // Invariant: the band and the list rows take the theme's hover-cursor colour/alpha through
     // one property, like Omarchy's own rows; its default is never copied by hand
     expect(panel).toContain("readonly property color hoverFill: Style.hoverFillFor(foreground, accent)");
@@ -493,14 +497,12 @@ describe("QML safety invariants", () => {
   });
 
   test("a peeked thread is not read until the reader commits", () => {
-    // Invariant: Three read paths, all gated on `peeking`: the two post-load marks in
-    // BlipView and readingSurface() in BarWidget (what the collector is told
-    // is being read). Focus entering the compose field is the commit.
     expect(qmlFunction("markRead")).toContain("if (hostWidget && readActive && !peeking) hostWidget.markThreadRead(chat, seen)");
-    expect(panel.split("root.markRead(root.threadRunningChat, seen)").length - 1).toBe(2);
+    expect(qmlFunction("applySnapshot").match(/markRead\(threadRunningChat, seen\)/g)).toHaveLength(1);
     expect(panel).not.toContain("root.hostWidget.markThreadRead(");
     expect(panel).toContain("onActiveFocusChanged: if (activeFocus) root.commitPeek()");
-    expect(qmlFunction("commitPeek")).toContain("if (!loading) markRead(String(active.chat), seenTs)");
+    expect(qmlFunction("commitPeek")).toContain("if (inThread) markRead(String(active.chat), seenTs)");
+    expect(qmlFunction("markRead")).toContain("if (!surfaceOpen || !rendered || !seen) return");
     expect(window).toContain("readonly property bool peeking: view.peeking");
     expect(widget).toContain("w.inThread === true && w.peeking !== true");
   });
@@ -534,9 +536,8 @@ describe("QML safety invariants", () => {
     expect(list).toContain("indexOf: function(it) { return indexOfChat(it.modelData.chat) }");
     expect(panel).not.toContain("function edgeVisibleBubble");   // one edge finder for bubbles and lists
     expect(panel.split("else if (root.catchPagingKey(event.key)) event.accepted = true").length - 1).toBe(2);
-    const panelQml = readFileSync(new URL("./Panel.qml", import.meta.url), "utf8");
-    expect(panelQml).toContain("focusTarget: view.inThread ? view.composeEditor : view.navigationKeys");
-    expect(panelQml).toContain("onNavigationFocusRequested: view.navigationKeys.forceActiveFocus()");
+    expect(panelHostFile).toContain("focusTarget: view.inThread ? view.composeEditor : view.navigationKeys");
+    expect(panelHostFile).toContain("onNavigationFocusRequested: view.navigationKeys.forceActiveFocus()");
   });
 
   test("an old toast can still reopen its conversation (omarchy-exec-argv)", () => {
@@ -576,15 +577,24 @@ describe("media renders at its intended scale", () => {
 // refuses to load the type and BOTH surfaces render empty. That shipped in
 // 2.3.2 (BlipView's compose block, PR #28 vs #30) and was invisible until the
 // post-deploy log scan. Cheapest possible guard.
+test("the marker check reports only the first conflicting line", () => {
+  expect(firstConflict("Example.qml", "clean\n<<<<<<< branch\n=======\n>>>>>>> other")).toBe("Example.qml:2: <<<<<<< branch");
+  expect(firstConflict("Example.qml", "text: '======='\n========")).toBeUndefined();
+});
+
+function firstConflict(file: string, source: string): string | undefined {
+  const lines = source.split("\n");
+  const index = lines.findIndex(line => /^(<{7}|={7}|>{7})(\s|$)/.test(line));
+  if (index >= 0) return file + ":" + (index + 1) + ": " + lines[index];
+}
+
 test("no source file carries a merge conflict marker", () => {
-  for (const f of ["BlipView.qml", "BarWidget.qml", "Service.qml", "Panel.qml", "BlipWindow.qml"]) {
-    const src = readFileSync(new URL("./" + f, import.meta.url), "utf8");
-    for (const line of src.split("\n")) {
-      expect(
-        /^(<{7}|={7}|>{7})(\s|$)/.test(line) ? f + ": " + line : "clean",
-      ).toBe("clean");
-    }
-  }
+  const files = {
+    "BlipView.qml": panel, "BarWidget.qml": barWidget, "Service.qml": service,
+    "Panel.qml": panelHostFile, "BlipWindow.qml": window,
+  };
+  for (const [file, source] of Object.entries(files))
+    expect(firstConflict(file, source)).toBeUndefined();
 });
 
 // Invariant: Pinned threads render ONLY in the grid (the list is unpinnedThreads), and
@@ -595,7 +605,7 @@ test("no source file carries a merge conflict marker", () => {
 test("a pinned tile shows the unread dot", () => {
   expect(panel).toContain("id: pinnedUnreadDot");
   const dot = panel.slice(panel.indexOf("id: pinnedUnreadDot"), panel.indexOf("id: pinnedUnreadDot") + 700);
-  expect(dot).toContain("visible: modelData.unread > 0");
+  expect(dot).toContain("visible: root.needsAttention(modelData)");
   expect(dot).toContain("color: root.mineFill");
 });
 
@@ -606,13 +616,13 @@ test("a pinned tile shows the unread dot", () => {
 test("an unread conversation is tinted and ringed, and hover still reads over it", () => {
   expect(panel).toContain("readonly property color unreadFill: Util.alpha(accent, Style.hoverFillAlpha * 0.6)");
   expect(panel).toContain(
-    "color: threadRow.highlighted ? root.hoverFill\n                         : (threadRow.modelData.unread > 0 ? root.unreadFill : \"transparent\")");
+    "color: threadRow.highlighted ? root.hoverFill\n                         : (root.needsAttention(threadRow.modelData) ? root.unreadFill : \"transparent\")");
   // Invariant: The ring is drawn over the photo, so it comes AFTER the image and the
   // initials inside the avatar circle — a border on the circle itself would sit
   // behind the masked image that fills it.
   const circle = panel.slice(panel.indexOf("id: avatarCircle"), panel.indexOf("id: avatarCircle") + 4600);
   expect(circle).toContain("border.color: root.accent");
-  expect(circle).toContain("visible: modelData.unread > 0");
+  expect(circle).toContain("visible: root.needsAttention(modelData)");
   expect(circle.indexOf("border.color: root.accent")).toBeGreaterThan(circle.indexOf("id: avatarImg"));
 });
 
@@ -710,20 +720,40 @@ test("follower bars forward right/middle clicks to the leader", () => {
 // Invariant: A URL out of a message is message content: stdin to the preview fetcher, never argv.
 test("link preview URLs never ride argv", () => {
   expect(panel).toContain('["bun", root.previewScript, "--stdin"]');
-  expect(panel).toContain("previewProc.write(previewProc.url)");
+  expect(panel).toContain("previewProc.startWithInput(previewProc.url)");
   expect(panel).not.toContain("root.previewScript, previewProc.url]");
 });
 
 // Invariant: A conversation is read only after a snapshot RENDERED, and only through
 // the newest ts in that snapshot — never the sidebar's (Astra A#2, A#3).
+test("the poller skips an empty snapshot and preserves a newer unread", () => {
+  const methods = service.slice(service.indexOf("function markThreadRead"), service.indexOf("  Process {\n    id: collector"));
+  const host = new Function("snapshot", `
+    var popout = snapshot, threads = [{chat: "fixture", last_ts: "later", unread: 1}]
+    var unread = 1, windowLoader = {}, refreshes = []
+    function noteLocalRead() {}
+    function countUnreadThreads(list) { return list[0].unread }
+    function refresh(...args) { refreshes.push(args) }
+    ${methods}
+    return {activeReadChat, markThreadRead, refreshes, unreadCount: () => unread}
+  `)({opened: true, inThread: true, active: {chat: "fixture"}, rendered: true, seenTs: ""});
+  expect(host.activeReadChat()).toBe("");
+  host.markThreadRead("fixture", "");
+  expect(host.refreshes).toEqual([]);
+  host.markThreadRead("fixture", "early");
+  expect(host.unreadCount()).toBe(1);
+  expect(host.refreshes).toEqual([[true, false, "fixture", "early"]]);
+  host.markThreadRead("fixture", "later");
+  expect(host.unreadCount()).toBe(0);
+});
+
 test("reads require a rendered snapshot and carry its own timestamp", () => {
-  expect(panel).toContain("property bool rendered: false");
-  expect(panel).toContain("root.markRead(root.threadRunningChat, seen)");   // through the peek gate, same `seen`
+  expect(panel).toContain('readonly property bool rendered: threadState === "ready"');
+  expect(panel).toContain("markRead(threadRunningChat, seen)");
   expect(widget).toContain("s.rendered === true");
   expect(widget).toContain('return s ? String(s.seenTs || "") : ""');
   expect(widget).toContain("function markThreadRead(chat, seen)");
-  for (const host of ["./Panel.qml", "./BlipWindow.qml"]) {
-    const src = readFileSync(new URL(host, import.meta.url), "utf8");
+  for (const src of [panelHostFile, window]) {
     expect(src).toContain("readonly property bool rendered: view.rendered");
     expect(src).toContain("readonly property string seenTs: view.seenTs");
   }
@@ -731,9 +761,8 @@ test("reads require a rendered snapshot and carry its own timestamp", () => {
 
 // Algorithm: The app window counts as focused only when the active toplevel IS it.
 test("window focus is an exact title match, not a prefix", () => {
-  const win = readFileSync(new URL("./BlipWindow.qml", import.meta.url), "utf8");
-  expect(win).toContain('String(Hyprland.activeToplevel.title || "") === win.title');
-  expect(win).not.toContain('.indexOf("Blip") === 0');
+  expect(window).toContain('String(Hyprland.activeToplevel.title || "") === win.title');
+  expect(window).not.toContain('.indexOf("Blip") === 0');
 });
 
 // Invariant: Esc over the share sheet closes the sheet; a stale search never stays clickable;
@@ -750,7 +779,7 @@ test("share-sheet Escape, search generations, bounded sender labels", () => {
 // Invariant: A search query is message text the moment a sentence is pasted in.
 test("search queries never ride argv", () => {
   expect(panel).toContain('["bun", root.searchScript, "--stdin", "40"]');
-  expect(panel).toContain("searchProc.write(JSON.stringify({ query: q, threads:");
+  expect(panel).toContain("searchProc.startWithInput(JSON.stringify({ query: query, threads:");
 });
 
 // Invariant: The pinned avatar sits in a ColumnLayout, which sizes it from Layout hints;
@@ -778,7 +807,7 @@ describe("per-conversation drafts", () => {
   });
 
   test("every edit is kept under the open chat and restored on open", () => {
-    expect(panel).toContain("onTextChanged: if (root.active) root.drafts[String(root.active.chat)] = text");
+    expect(panel).toContain("if (root.active) root.drafts[String(root.active.chat)] = text");
     expect(panel).toContain('composeField.text = drafts[String(t.chat)] || ""');
   });
 
@@ -822,7 +851,7 @@ test("the share sheet steps through a message's links", () => {
   // Invariant: The QR box keeps its place while a code is being made, so stepping links
   // swaps the image instead of collapsing and re-growing the card.
   expect(sheet).toContain('visible: root.shareQr !== "" || qrProc.running');
-  expect(qmlFunction("showShareUrl")).not.toContain('shareQr = ""');
+  expect(qmlFunction("showShareUrl")).toContain('shareQr = ""');
 });
 
 
@@ -893,7 +922,7 @@ describe("person-folded conversations in the renderer", () => {
     // Invariant: Bookkeeping keeps the canonical id — pending resolution and reload
     // guards are unchanged by the fold.
     expect(send).toContain("var chat = String(root.active.chat)");
-    expect(send).toContain("pendingSends = root.pendingSends.concat([{ chat: chat,");
+    expect(send).toContain("outbox.enqueue({owner: root, chat: chat,");
   });
 
   test("member ids resolve to the folded row: toasts, goto, and the app window", () => {

@@ -44,8 +44,8 @@ import subprocess
 import sys
 import time
 import urllib.parse
+from contextlib import closing
 from glob import glob
-from typing import Iterable
 
 ADDRESSBOOK_DIR = os.path.expanduser(
     "~/Library/Application Support/AddressBook"
@@ -92,12 +92,11 @@ def _child_delegate_sources() -> set[str]:
     Any failure -> empty set, i.e. the old read-every-source behavior."""
     out: set[str] = set()
     try:
-        con = sqlite3.connect(f"file:{_ACCOUNTS_DB}?mode=ro", uri=True)
-        rows = con.execute(
-            "SELECT a.ZIDENTIFIER, p.ZVALUE FROM ZACCOUNTPROPERTY p "
-            "JOIN ZACCOUNT a ON a.Z_PK = p.ZOWNER WHERE p.ZKEY = 'isChildDelegate'"
-        ).fetchall()
-        con.close()
+        with open_db(_ACCOUNTS_DB) as con:
+            rows = con.execute(
+                "SELECT a.ZIDENTIFIER, p.ZVALUE FROM ZACCOUNTPROPERTY p "
+                "JOIN ZACCOUNT a ON a.Z_PK = p.ZOWNER WHERE p.ZKEY = 'isChildDelegate'"
+            ).fetchall()
     except sqlite3.DatabaseError:
         return out
     for ident, blob in rows:
@@ -141,11 +140,11 @@ def source_dbs() -> list[str]:
     return sorted(paths, key=lambda item: (-record_count(item), item))
 
 
-def open_db(path: str) -> sqlite3.Connection:
+def open_db(path: str) -> closing[sqlite3.Connection]:
     # mode=ro WITHOUT immutable=1 so we still see WAL writes
     con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
     con.row_factory = sqlite3.Row
-    return con
+    return closing(con)
 
 
 def source_identifier(path: str) -> str:
@@ -276,49 +275,28 @@ def matching_records(handle: object) -> tuple[str, str, list[dict]]:
     matched_fields = 0
     paths = bounded_source_dbs()
     source_names = contact_source_names(paths)
+    if email:
+        table, column, predicate, parameter = "ZABCDEMAILADDRESS", "ZADDRESS", "lower(f.ZADDRESS)", key
+    else:
+        table, column, predicate, parameter = "ZABCDPHONENUMBER", "ZFULLNUMBER", "f.ZLASTFOURDIGITS", key[-4:]
+    query = f"""
+        SELECT r.ZUNIQUEID AS uid, r.ZFIRSTNAME AS first,
+               r.ZLASTNAME AS last, r.ZNICKNAME AS nick,
+               r.ZORGANIZATION AS org, r.ZMODIFICATIONDATE AS modified,
+               CASE WHEN r.ZTHUMBNAILIMAGEDATA IS NOT NULL
+                      OR r.ZIMAGEDATA IS NOT NULL THEN 1 ELSE 0 END AS photo,
+               f.{column} AS value, f.ZUNIQUEID AS field_uid
+        FROM {table} f
+        JOIN ZABCDRECORD r ON r.Z_PK = f.ZOWNER
+        WHERE {predicate} = ?
+        LIMIT ?
+    """
     for path in paths:
         if matched_fields >= MAX_MATCH_RECORDS:
             raise RuntimeError("too many matching contact cards; refine them in Contacts")
         try:
             with open_db(path) as con:
-                if email:
-                    kind = "email"
-                    rows = con.execute(
-                        """
-                        SELECT r.ZUNIQUEID AS uid, r.ZFIRSTNAME AS first,
-                               r.ZLASTNAME AS last, r.ZNICKNAME AS nick,
-                               r.ZORGANIZATION AS org,
-                               r.ZMODIFICATIONDATE AS modified,
-                               CASE WHEN r.ZTHUMBNAILIMAGEDATA IS NOT NULL
-                                          OR r.ZIMAGEDATA IS NOT NULL THEN 1 ELSE 0 END AS photo,
-                               e.ZADDRESS AS value, e.ZUNIQUEID AS field_uid,
-                               e.ZLABEL AS label
-                        FROM ZABCDEMAILADDRESS e
-                        JOIN ZABCDRECORD r ON r.Z_PK = e.ZOWNER
-                        WHERE lower(e.ZADDRESS) = ?
-                        LIMIT ?
-                        """,
-                        (key, MAX_MATCH_RECORDS + 1),
-                    ).fetchall()
-                else:
-                    kind = "phone"
-                    rows = con.execute(
-                        """
-                        SELECT r.ZUNIQUEID AS uid, r.ZFIRSTNAME AS first,
-                               r.ZLASTNAME AS last, r.ZNICKNAME AS nick,
-                               r.ZORGANIZATION AS org,
-                               r.ZMODIFICATIONDATE AS modified,
-                               CASE WHEN r.ZTHUMBNAILIMAGEDATA IS NOT NULL
-                                          OR r.ZIMAGEDATA IS NOT NULL THEN 1 ELSE 0 END AS photo,
-                               p.ZFULLNUMBER AS value, p.ZUNIQUEID AS field_uid,
-                               p.ZLABEL AS label
-                        FROM ZABCDPHONENUMBER p
-                        JOIN ZABCDRECORD r ON r.Z_PK = p.ZOWNER
-                        WHERE p.ZLASTFOURDIGITS = ?
-                        LIMIT ?
-                        """,
-                        (key[-4:], MAX_MATCH_RECORDS + 1),
-                    ).fetchall()
+                rows = con.execute(query, (parameter, MAX_MATCH_RECORDS + 1)).fetchall()
         except sqlite3.DatabaseError:
             continue
         for row in rows:
@@ -345,19 +323,12 @@ def matching_records(handle: object) -> tuple[str, str, list[dict]]:
                 "sourceName": source_names.get(source, "Contacts"),
                 "modified": float(row["modified"] or 0),
                 "photo": row["photo"] == 1,
-                "kind": kind,
-                "fields": [],
+                "matchCount": 0,
             })
-            field_uid = clean_text(row["field_uid"], 200)
-            field_value = clean_text(row["value"], 320)
-            if field_uid and field_value and len(record["fields"]) < MAX_REPAIR_FIELDS:
-                record["fields"].append({
-                    "id": field_uid,
-                    "value": field_value,
-                    "label": clean_text(row["label"], 80),
-                })
-            elif len(record["fields"]) >= MAX_REPAIR_FIELDS:
+            if record["matchCount"] >= MAX_REPAIR_FIELDS:
                 raise RuntimeError("too many matching fields on one contact card")
+            if clean_text(row["field_uid"], 200) and clean_text(row["value"], 320):
+                record["matchCount"] += 1
     return original, key, list(matches.values())
 
 
@@ -419,7 +390,7 @@ def contact_candidates(handle: object) -> tuple[str, list[dict], dict[str, list[
                     "sourceName": source_names[record["source"]]
                         or f"Contact source {source_numbers[record['source']]}",
                     "hasPhoto": record["photo"],
-                    "matchCount": max(1, len(record.get("fields", []))),
+                    "matchCount": max(1, record.get("matchCount", 0)),
                 }
                 for record in ordered_records
             ],
@@ -515,10 +486,7 @@ def selected_card(handle: object, token: object) -> tuple[str, str, dict, dict, 
     original, candidates, by_name = contact_candidates(handle)
     _, key, _ = normalize_resolve_handle(original)
     for candidate in candidates:
-        records = sorted(
-            by_name[candidate["name"].casefold()],
-            key=lambda record: (-int(record["photo"]), -record["modified"], record["uid"]),
-        )
+        records = by_name[candidate["name"].casefold()]
         for index, record in enumerate(records):
             if card_token(key, record["source"], record["uid"]) != token_text:
                 continue
@@ -783,31 +751,6 @@ def all_contacts() -> list[dict]:
     return list(seen.values())
 
 
-def build_lookup_index(contacts: Iterable[dict]) -> tuple[dict[str, dict], dict[str, dict]]:
-    """Return (phone_index, email_index) for fast handle resolution."""
-    phones: dict[str, dict] = {}
-    emails: dict[str, dict] = {}
-    # A key two DIFFERENT cards share names nobody — the same rule imsg's
-    # name_for applies; first-card-wins named whoever was listed first (Astra C#6).
-    ambiguous: set = set()
-    for c in contacts:
-        for p in c["phones"]:
-            key = normalize_phone(p["number"])
-            if key:
-                if key in phones and phones[key] is not c:
-                    ambiguous.add(("p", key))
-                phones.setdefault(key, c)
-        for e in c["emails"]:
-            key = normalize_email(e["address"])
-            if key:
-                if key in emails and emails[key] is not c:
-                    ambiguous.add(("e", key))
-                emails.setdefault(key, c)
-    for kind, key in ambiguous:
-        (phones if kind == "p" else emails).pop(key, None)
-    return phones, emails
-
-
 def render_contact_short(c: dict) -> str:
     bits = [c["name"]]
     if c["org"] and c["org"] != c["name"]:
@@ -862,14 +805,21 @@ def cmd_find(args):
 
 
 def cmd_lookup(args):
-    contacts = all_contacts()
-    phones, emails = build_lookup_index(contacts)
     needle = args.handle.strip()
-    hit = None
     if "@" in needle:
-        hit = emails.get(normalize_email(needle))
+        fields, value, normalize = "emails", "address", normalize_email
     else:
-        hit = phones.get(normalize_phone(needle))
+        fields, value, normalize = "phones", "number", normalize_phone
+    key = normalize(needle)
+    hit = None
+    if key:
+        for card in all_contacts():
+            if not any(normalize(field[value]) == key for field in card[fields]):
+                continue
+            if hit is not None:
+                hit = None
+                break
+            hit = card
     if not hit:
         print(f"(no contact for {needle})", file=sys.stderr)
         sys.exit(1)

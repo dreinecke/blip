@@ -3,14 +3,15 @@
  * Blip clipboard paste helper — snapshots the Wayland clipboard ONCE and
  * reports what it held: a file, an image (staged as a draft file), or text.
  *
- *   bun paste.ts   →  {kind:"file", path, url, name} | {kind:"image", path, url}
+ *   bun paste.ts [path to keep…]
+ *                  →  {kind:"file", path, url, name} | {kind:"image", path, url}
  *                    | {kind:"text", text} | {kind:"none"}
  *
  * QML intercepts Ctrl+V and calls this instead of letting TextEdit paste,
  * because the decision (attach vs insert) needs the mime types, and probing
  * then re-reading the clipboard is a race — so one process does both.
  * Drafts land in $XDG_RUNTIME_DIR/blip (tmpfs, 0700, dies with the session);
- * anything older than an hour is swept on each call.
+ * anything older than an hour is swept on each call, except the paths to keep.
  */
 
 import { spawnSync } from "node:child_process";
@@ -88,11 +89,12 @@ export function localFileFromPayload(mime: string, payload: string): string {
   }
 }
 
-function gcDrafts(): void {
+function gcDrafts(kept: string[]): void {
   const now = Date.now();
   try {
     for (const f of readdirSync(DRAFT_DIR)) {
       const p = join(DRAFT_DIR, f);
+      if (kept.includes(p)) continue;
       try {
         if (now - statSync(p).mtimeMs > DRAFT_GC_MS) unlinkSync(p);
       } catch { /* ignore */ }
@@ -100,7 +102,7 @@ function gcDrafts(): void {
   } catch { /* no dir yet */ }
 }
 
-export function snapshotClipboard(runner = spawnSync): Record<string, string> {
+export function snapshotClipboard(runner = spawnSync, kept: string[] = []): Record<string, string> {
   const types = runner("wl-paste", ["--list-types"], { encoding: "utf8", timeout: 4000 });
   if (types.status !== 0) return { kind: "none" };
   const offered = (types.stdout as string).trim().split("\n").filter(Boolean);
@@ -129,7 +131,7 @@ export function snapshotClipboard(runner = spawnSync): Record<string, string> {
       // to the text read rather than swallowing the paste.
     } else {
     mkdirSync(DRAFT_DIR, { recursive: true, mode: 0o700 });
-    gcDrafts();
+    gcDrafts(kept);
     const path = join(DRAFT_DIR, `draft-${Date.now()}-${process.pid}.${extFor(imageMime)}`);
     writeFileSync(path, bytes, { mode: 0o600 });
     return { kind: "image", path, url: pathToFileURL(path).href };
@@ -158,7 +160,7 @@ export function snapshotClipboard(runner = spawnSync): Record<string, string> {
 
 if (import.meta.main) {
   try {
-    console.log(JSON.stringify(snapshotClipboard()));
+    console.log(JSON.stringify(snapshotClipboard(spawnSync, process.argv.slice(2))));
   } catch (e) {
     console.log(JSON.stringify({ kind: "none", error: String(e) }));
   }

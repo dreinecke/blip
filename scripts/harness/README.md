@@ -1,5 +1,18 @@
 # Blip QML interaction harness (C-009)
 
+Run the Qt Quick tests with `python3 scripts/harness/test-view.py` on a
+machine with the Omarchy shell sources and Qt 6 Quick Test. The runner
+builds a private copy and uses Qt's offscreen platform and software renderer. Set
+`QMLTESTRUNNER` to the Qt 6 executable if the default path differs.
+
+`tst_paths.qml` drives the list, composer and keyboard shortcuts with clicks
+and keys. `tst_view.qml` also controls the order of bridge replies to test
+switching chats, destroying a window and recovering from failures.
+`tst_process.qml` checks the watcher and standard input helpers. The
+fixtures use mock processes throughout. The tests do not need a gateway.
+
+## Screenshot driver
+
 Drives the **real `BlipView.qml`** with real clicks and keystrokes, the way no
 text-reading structural test can. Built on Genome's real-input driver
 (`~/code/genome/cli/src/genome/driver.py`, Genome 0.5.0, commit `1cf69f3`),
@@ -14,8 +27,8 @@ naming the failed assertion.
 
 - clicking a thread row runs `openThread`/`showThread` and the thread load
 - opening a conversation calls `hostWidget.markThreadRead` (the real gate)
-- typing and pressing Return runs the whole `send()` body: pending bubble,
-  send queue, `pumpSend`, `bridgeArgv` routing to the WhatsApp script
+- typing and pressing Return displays a pending bubble and routes a job
+  through the shared outbox to the mock WhatsApp sender
 - the message text rides **stdin on the send, never argv** — asserted by a
   marker bound to the wa.ts send's own stdin, plus a negative check that the
   typed text appears in NO argv (the spellchecker also writes the compose
@@ -58,11 +71,9 @@ naming the failed assertion.
   pure-QML chrome copied live from `/usr/share/omarchy/shell`)
 - `run.sh` — build, drive, assert
 - `assert.py` — the marker chain + pixel check
-- `Shell.qml`, `StubHost.qml` — the scratch host window and the 16-member
-  stub host BlipView reads
+- `Shell.qml` and `StubHost.qml` supply the window and the mock host.
 - `mocks/` — Quickshell singleton, Process/StdioCollector (canned data),
   Style/Color (the real theme's numbers)
 
-Not covered: `Panel.qml`'s KeyboardPanel wrapper and `BarWidget.qml` — those
-need a scratch Wayland compositor (Quickshell maps no X windows) and remain a
-follow-up if wanted.
+The harness does not exercise `Panel.qml`'s KeyboardPanel wrapper or
+`BarWidget.qml`. Both require a private Wayland compositor.

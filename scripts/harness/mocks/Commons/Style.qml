@@ -4,6 +4,21 @@ import QtQuick
 // numbers (space is identity at scale 1.0; font sizes from Style.qml's
 // tokens; popupPadding 14; alpha fills at the real alphas).
 QtObject {
+  readonly property var styleOverrides: ({})
+  function duration(milliseconds) { return milliseconds }
+  function focusFillFor(foreground, accent) { return controlFill(true, false, foreground, accent) }
+  readonly property real normalBorderAlpha: 0.3
+  readonly property real focusBorderAlpha: 1
+  readonly property real hoverBorderAlpha: 0.6
+  readonly property real selectedBorderAlpha: 1
+  readonly property int normalBorderWidth: 1
+  readonly property int focusBorderWidth: 1
+  readonly property int hoverBorderWidth: 1
+  readonly property int selectedBorderWidth: 1
+  function normalStateColor(foreground, accent, urgent) { return foreground }
+  function focusStateColor(foreground, accent, urgent) { return accent }
+  function hoverStateColor(foreground, accent, urgent) { return foreground }
+  function selectedStateColor(foreground, accent, urgent) { return accent }
   function space(px) {
     var n = Number(px)
     if (!isFinite(n) || n <= 0) return 0

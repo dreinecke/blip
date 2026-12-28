@@ -179,31 +179,33 @@ FocusScope {
    *  leave half a master margin to the panel's border. */
   readonly property real sideGutter: root.splitView ? Style.space(18) : root.halfMargin
 
-  // Invariant: The header buttons carry their name, and PanelActionButton is square by
-  // default, so each is measured by a TextMetrics of the same font and given
-  // that width plus `buttonPadding` — the label decides the size, not a number
-  // typed in. FORK (Dave, 2026-09-14): the names are short so three of them fit
-  // the header without crowding it, and the padding is stated once here rather
-  // than repeated beside each button.
-  TextMetrics {
-    id: markAllMetrics
-    font.family: root.fontFamily; font.pixelSize: root.fontCaption
-    text: "\u{F012C} Mark All"
-  }
-  TextMetrics {
-    id: newMsgMetrics
-    font.family: root.fontFamily; font.pixelSize: root.fontCaption
-    text: "\u{F0415} New"
-  }
-  TextMetrics {
-    id: openAppMetrics
-    font.family: root.fontFamily; font.pixelSize: root.fontCaption
-    text: "\u{F03CC} App"
+  component HeaderButton: PanelActionButton {
+    id: button
+    fontSize: root.fontCaption
+    fontFamily: root.fontFamily
+    bordered: true
+    foreground: root.foreground
+    hoverColor: root.accent
+    Layout.preferredHeight: size
+    Layout.preferredWidth: metrics.width + root.masterMargin + root.halfMargin
+    TextMetrics {
+      id: metrics
+      text: button.iconText
+      font.family: button.fontFamily
+      font.pixelSize: button.fontSize
+    }
   }
 
-  // Invariant: Inner padding either side of a button's label, together: one and a half
-  // masters, so a two-word label still has clear air beside its border.
-  readonly property real buttonPadding: root.masterMargin + root.halfMargin
+  component ScrollArea: MouseArea {
+    signal scrolled(real delta)
+    anchors.fill: parent
+    z: -1
+    acceptedButtons: Qt.NoButton
+    onWheel: function(wheel) {
+      scrolled(wheel.pixelDelta.y !== 0 ? wheel.pixelDelta.y * 3.0 : wheel.angleDelta.y * 4.5)
+      wheel.accepted = true
+    }
+  }
 
   readonly property string muteScript:
     decodeURIComponent(Qt.resolvedUrl("mute.ts").toString().replace(/^file:\/\//, ""))
@@ -245,10 +247,7 @@ FocusScope {
   // Invariant: Compose draft attachment (one per message in v1).
   property string draftPath: ""
   property string draftLabel: ""
-  // Invariant: What the in-flight file send / paste belong to, so late completions
-  // can't clobber a NEWER draft or land in a DIFFERENT conversation.
-  property string sendDraftPath: ""
-  property string pasteChat: ""
+  property int attachmentRevision: 0
 
   readonly property var threads: hostWidget ? hostWidget.threads : []
   readonly property var pinnedThreads: root.threads.filter(function(t) { return t.pinned === true })
@@ -293,22 +292,15 @@ FocusScope {
     shareIndex = (shareIndex + d + n) % n
     showShareUrl(shareUrls[shareIndex])
   }
-  /** The QR for `u`. The box keeps the previous code until this one is
-   *  written, so stepping swaps the image instead of re-flowing the card. */
-  function showShareUrl(u) {
-    shareUrl = u
-    // Invariant: A sheet opened over a still-rendering one: the old job's exit would have
-    // published ITS result under the new outFile (Astra A#8). Kill it; the
-    // non-zero exit keeps its result out. Stepping between links re-runs this,
-    // so it matters more here than it did for one link.
-    if (qrProc.running) qrProc.running = false
-    var out = shareDir + "/qr-" + Date.now() + ".png"
+  function showShareUrl(url) {
+    shareUrl = url
+    shareQr = ""
+    if (qrProc.running) return
+    qrProc.url = url
+    var out = shareDir + "/qr-" + Date.now() + "-" + (++qrProc.sequence) + ".png"
     qrProc.outFile = out
     qrProc.command = ["sh", "-c", 'mkdir -p "$1" && chmod 700 "$1" && umask 077 && exec qrencode -o "$2" -s 6 -m 2 -l M', "blip", shareDir, out]
-    qrProc.stdinEnabled = true
-    qrProc.running = true
-    qrProc.write(u)
-    qrProc.stdinEnabled = false
+    qrProc.startWithInput(url)
   }
   function closeShare() { shareUrl = ""; shareQr = ""; shareUrls = [] }
   /** First http(s) URL in a string, or "" — mirrors collector.firstUrl. */
@@ -366,33 +358,40 @@ FocusScope {
    *  text lands in a temp .txt and LocalSend's device picker takes it from
    *  there (the official headless CLI sends files, not text). */
   function shareSend() {
-    var u = shareUrl; closeShare()
+    var url = shareUrl
+    closeShare()
     var f = shareDir + "/share-" + Date.now() + ".txt"
     sendShareProc.command = ["sh", "-c", 'mkdir -p "$1" && chmod 700 "$1" && umask 077 && cat > "$2" && exec systemd-run --user --quiet --collect localsend --headless send "$2"', "blip", shareDir, f]
-    sendShareProc.stdinEnabled = true
-    sendShareProc.running = true
-    sendShareProc.write(u)
-    sendShareProc.stdinEnabled = false
+    sendShareProc.startWithInput(url)
     note = "sent to LocalSend"
     noteTimer.restart()
   }
-  Process {
+  InputProcess {
     id: qrProc
     property string outFile: ""
-    onExited: function(code) { if (code === 0 && root.shareUrl !== "") root.shareQr = "file://" + outFile }
+    property string url: ""
+    property int sequence: 0
+    onJobFinished: function(code) {
+      if (root.shareUrl === "") return
+      if (url !== root.shareUrl) {
+        Qt.callLater(function() { if (root.shareUrl !== "" && !qrProc.running) root.showShareUrl(root.shareUrl) })
+      } else if (code === 0) root.shareQr = "file://" + outFile
+    }
   }
-  Process { id: sendShareProc }
+  InputProcess { id: sendShareProc }
 
   property var active: null          // selected thread object, null = list view
   property var bubbles: []           // decorated messages for `active` (see thread.ts)
-  property bool loading: false
+  property string threadState: "idle"
+  readonly property bool loading: threadState === "loading"
   // Invariant: A conversation is READ only after a snapshot of it actually rendered.
   // `rendered` is false from openThread until bubbles land; a failed load
   // (timeout, bad JSON) leaves it false, so a later refresh cannot mark the
   // conversation read unseen (Astra A#2). `seenTs` is the newest ts IN that
   // snapshot — what the eye saw — and is what every read mark carries; the
   // sidebar's last_ts can be newer than anything on screen (Astra A#3).
-  property bool rendered: false
+  readonly property bool rendered: threadState === "ready"
+  property string threadError: ""
   property string seenTs: ""
   property string note: ""           // transient status line (send result, errors)
   property int cursor: -1            // keyboard row selection in list view
@@ -417,27 +416,33 @@ FocusScope {
   // selection is a TARGET for actions (copy, open, reply), not a scroll state.
   property int bubbleCursor: -1
   property Item bubbleCursorItem: null
-  onBubblesChanged: clearBubbleCursor()   // a reload renumbers the rows
+  onBubblesChanged: {
+    clearBubbleCursor()
+    // Performance: An array model rebuilds every bubble on append. Keep the
+    // delegates by index and let each read its current row from bubbles.
+    if (bubbles.length === 0) return
+    if (bubbleSlots.count > bubbles.length)
+      bubbleSlots.remove(bubbles.length, bubbleSlots.count - bubbles.length)
+    var extra = []
+    for (var index = bubbleSlots.count; index < bubbles.length; index++) extra.push({row: index})
+    if (extra.length) bubbleSlots.append(extra)
+  }
   property bool pinToBottom: false   // scroll to the newest bubble once layout settles
   property bool bubbleFocused: false // a bubble's TextEdit has focus (text selection in progress)
   property string threadRunningChat: "" // chat owned by the current threadProc
   property string bubblesJson: ""       // last rendered bubbles, for no-op reload detection
   property bool firstLoad: true         // first load of the open thread pins to bottom
   property string pendingThreadChat: "" // latest chat requested while it runs
-  property string sendChat: ""          // immutable context for the current send
-  property string sendText: ""
-  property string sendLocalId: ""
-  property int nextSendId: 0
-  property int pendingRevision: 0
+  readonly property var outbox: hostWidget ? hostWidget.outbox : null
+  readonly property var pendingSends: outbox ? outbox.pending : []
+  readonly property var failedFiles: inThread && outbox
+    ? outbox.failedFiles.filter(file => file.chat === String(active.chat)) : []
+  readonly property int pendingRevision: outbox ? outbox.revision : 0
+  /** What the list marks: something unread, or a file that did not go out and still waits for the person. */
+  function needsAttention(thread) {
+    return thread.unread > 0 || (outbox !== null && outbox.failedFiles.some(file => file.chat === String(thread.chat)))
+  }
   property int threadPendingRevision: 0
-  property string sendStamp: ""         // local "YYYY-MM-DD HH:mm:ss" the current send was typed at
-  // Invariant: Text sends queue instead of refusing while one is on the wire; each gets
-  // its bubble the instant Enter is pressed (see pendingSends).
-  property var sendQueue: []
-  // Invariant: Sends the Mac has not written a row for yet, {chat, text, ts}. Every
-  // thread reload carries them to thread.ts (--pending-stdin, never argv),
-  // which keeps their bubbles until the real row lands. Memory only.
-  property var pendingSends: []
   property int reloadTries: 0            // post-send reloads still waiting for the row
   property string reloadChat: ""
 
@@ -515,11 +520,21 @@ FocusScope {
     return /^\+?[0-9]{5,}$/.test(c) || c.indexOf("@") > 0
   }
 
-  // Invariant: Unsent compose text per chat id. It lives on the host (BarWidget.draftCache)
-  // so the panel and the app window share it, and in memory only: message text
-  // never lands on disk. Written in place: nothing binds to the map, so there
-  // is no copy to make and no change to signal.
+  // Invariant: The service shares drafts between surfaces. Message text stays in memory.
   readonly property var drafts: hostWidget ? hostWidget.draftCache : ({})
+  readonly property var fileDrafts: hostWidget ? hostWidget.fileDraftCache : ({})
+
+  function setThreadState(state, seen, error) {
+    if (threadError && note === threadError) note = ""
+    threadError = error || ""
+    seenTs = seen || ""
+    threadState = state
+    if (threadError) note = threadError
+  }
+  onOnlineChanged: {
+    if (online && surfaceOpen && inThread && threadState === "failed")
+      requestThreadLoad(String(active.chat))
+  }
 
   /** Drop the thread on screen, peeked or opened: the pane is empty again, a
    *  load still in flight is ignored when it lands, and a share sheet over it
@@ -529,9 +544,10 @@ FocusScope {
     peekTimer.stop()
     peeking = false
     active = null
+    showAttachment("")
     bubbles = []
     note = ""
-    loading = false
+    setThreadState("idle")
     pendingThreadChat = ""
   }
   /** Leaving the list for the search or new-message field: a thread that was
@@ -544,7 +560,9 @@ FocusScope {
   /** Back to the list view, scrolled to top — the host calls this on open. */
   function resetToList() {
     clearThread()
-    contactReview.opened = false
+    cancelMessageSearch()
+    cancelContactSearch()
+    if (contactReview.opened) contactReview.close()
     cursor = -1
     composeField.text = ""
     searching = false
@@ -564,7 +582,6 @@ FocusScope {
   function back() {
     clearThread()
     composeField.text = ""
-    clearDraft()   // a queued file must never survive into another thread
     pinToBottom = false
     // Invariant: Top of the list for a mouse user; the cursor row for a keyboard user.
     Qt.callLater(function() {
@@ -598,11 +615,12 @@ FocusScope {
     if (!peeking) return
     peeking = false
     // Invariant: A load still running marks it on completion (peeking is false by then).
-    if (!loading) markRead(String(active.chat), seenTs)
+    if (inThread) markRead(String(active.chat), seenTs)
   }
   /** The one gate for "this thread was looked at": a surface that marks read,
    *  and not a thread merely peeked. */
   function markRead(chat, seen) {
+    if (!surfaceOpen || !rendered || !seen) return
     if (hostWidget && readActive && !peeking) hostWidget.markThreadRead(chat, seen)
   }
   function showThread(t) {
@@ -610,29 +628,28 @@ FocusScope {
     activeLastTs = String(t.last_ts || "")
     bubbles = []
     bubblesJson = ""
-    rendered = false
-    seenTs = ""
+    setThreadState("loading")
     firstLoad = true
     pushPending = false
     note = ""
-    loading = true
     composeField.text = drafts[String(t.chat)] || ""   // this conversation's unsent text
     composeField.cursorPosition = composeField.length
-    clearDraft()   // a queued file must never survive into another thread
+    // Invariant: A file never moves into another thread. It comes back with the text it was attached to.
+    showAttachment(fileDrafts[String(t.chat)] || "")
     requestThreadLoad(String(t.chat))
   }
 
   function requestThreadLoad(chat) {
     pendingThreadChat = String(chat || "")
-    if (!threadProc.running) startNextThreadLoad()
+    startNextThreadLoad()
   }
 
   function startNextThreadLoad() {
-    if (threadProc.running || pendingThreadChat === "") return
+    if (threadProc.running || !threadProc.finished || pendingThreadChat === "") return
     threadRunningChat = pendingThreadChat
     pendingThreadChat = ""
     root.threadPendingRevision = root.pendingRevision
-    var pending = root.pendingSends.filter(function(p) { return p.chat === threadRunningChat })
+    var pending = root.pendingSends.filter(send => send.chat === threadRunningChat)
     threadProc.command = ["bun", root.threadScript, threadRunningChat, "80",
                           "--time-format", root.timeFormat,
                           "--date-format", root.dateFormat,
@@ -641,19 +658,12 @@ FocusScope {
     if (pending.length) {
       // Invariant: In-flight sends ride stdin (message text never in argv) so their
       // bubbles survive the reload until the Mac has the row.
-      threadProc.stdinEnabled = true
-      threadProc.running = true
-      threadProc.write(JSON.stringify(pending))
-      threadProc.stdinEnabled = false
+      threadProc.startWithInput(JSON.stringify(pending))
     } else {
-      threadProc.running = true
+      threadProc.start()
     }
   }
 
-  /** IPC test hook: drive the exact user send path minus the keyboard.
-   *  Keystroke injection (wtype) proved non-deterministic — a virtual
-   *  keyboard's events can land on whatever surface Hyprland favors. */
-  /** Clear every badge/dot locally. Read state never goes back to iMessage. */
   /** Move the conversation by dy pixels — the wheel and the keys share this,
    *  so the bottom-stick (which gates the deferred push reload) behaves the
    *  same whichever way the reader moves. */
@@ -844,12 +854,9 @@ FocusScope {
     previewProc.url = previewQueue.shift()
     // Invariant: The URL is message content: stdin, never argv (Astra #6).
     previewProc.command = ["bun", root.previewScript, "--stdin"]
-    previewProc.stdinEnabled = true
-    previewProc.running = true
-    previewProc.write(previewProc.url)
-    previewProc.stdinEnabled = false
+    previewProc.startWithInput(previewProc.url)
   }
-  Process {
+  InputProcess {
     id: previewProc
     property string url: ""
     stdout: StdioCollector {
@@ -875,6 +882,7 @@ FocusScope {
   function requestAvatar(handle) {
     handle = String(handle || "")
     if (handle === "") return          // groups are welcome: avatar.ts asks for the group's own photo
+    if (avatarBusy && avatarProc.handle === handle) return
     if (avatarFiles[handle] !== undefined || avatarQueue.indexOf(handle) >= 0) return
     avatarQueue.push(handle)
     pumpAvatar()
@@ -891,9 +899,12 @@ FocusScope {
     root.avatarFiles = m
     for (var i = 0; i < keys.length; i++) root.requestAvatar(keys[i])
   }
-  onSurfaceOpenChanged: if (surfaceOpen) root.retryBareAvatars()
+  onSurfaceOpenChanged: {
+    if (surfaceOpen) root.retryBareAvatars()
+    else avatarQueue = []
+  }
   function pumpAvatar() {
-    if (avatarBusy || avatarProc.running || avatarQueue.length === 0) return
+    if (!surfaceOpen || avatarBusy || avatarProc.running || avatarQueue.length === 0) return
     avatarBusy = true
     avatarProc.handle = avatarQueue.shift()
     // Invariant: --retry skips the 24h "no photo" marker so a picture set after the
@@ -1004,22 +1015,32 @@ FocusScope {
 
   function setDraft(path) {
     var p = String(path || "")
-    if (p === "") return
-    draftPath = p
-    var parts = p.split("/")
-    draftLabel = parts[parts.length - 1] || "file"
+    if (p === "" || !inThread) return
+    fileDrafts[String(active.chat)] = p
+    showAttachment(p)
     Qt.callLater(function() { composeField.forceActiveFocus() })
   }
 
   function clearDraft() {
-    draftPath = ""
-    draftLabel = ""
+    if (inThread) delete fileDrafts[String(active.chat)]
+    showAttachment("")
+  }
+
+  function showAttachment(path) {
+    attachmentRevision++
+    draftPath = path
+    draftLabel = path === "" ? "" : fileLabel(path)
+  }
+
+  function fileLabel(path) {
+    var name = path.split("/").pop() || "file"
+    return name.length > 40 ? name.slice(0, 37) + "…" : name
   }
 
   function startPaste() {
     if (pasteProc.running || !inThread) return
-    pasteChat = String(active.chat)
-    pasteProc.command = ["bun", root.pasteScript]
+    pasteProc.revision = attachmentRevision
+    pasteProc.command = ["bun", root.pasteScript].concat(Object.values(fileDrafts), outbox ? outbox.unsentFiles() : [])
     pasteProc.running = true
   }
 
@@ -1049,6 +1070,7 @@ FocusScope {
     cursor = 0
   }
   function exitNew() {
+    cancelContactSearch()
     newMode = false
     newResults = []
     newNote = ""
@@ -1066,6 +1088,11 @@ FocusScope {
   // never surface Alice's results under Bob's query (Codex HIGH, 1.2.0).
   property int contactSeq: 0
   property string contactPending: ""
+  function cancelContactSearch() {
+    contactSeq++
+    contactPending = ""
+    newSearchTimer.stop()
+  }
   function threadRecencyJson() {
     var rec = {}
     for (var i = 0; i < threads.length; i++) {
@@ -1082,9 +1109,10 @@ FocusScope {
     var t = String(newField.text || "")
     return (d !== "" ? d : t).trim()
   }
-  function scheduleContactSearch() {
+  function scheduleContactSearch(query) {
     if (!newMode) return
-    if (newFieldQuery() === "") {
+    newSearchWatch.lastQ = query === undefined ? newFieldQuery() : query
+    if (newSearchWatch.lastQ === "") {
       newSearchTimer.stop()
       contactSeq++                      // an in-flight answer must not repopulate an emptied field (Astra A#5)
       newResults = []
@@ -1093,7 +1121,9 @@ FocusScope {
       newCursor = 0
       return
     }
-    if (newFieldQuery() !== newQueryRan) contactSeq++
+    contactSeq++
+    newResults = []
+    newCursor = 0
     newNote = "searching…"
     newSearchTimer.restart()
   }
@@ -1113,10 +1143,8 @@ FocusScope {
     // Invariant: The recency map names every conversation you have. argv is world-readable
     // through `ps`, so it goes on stdin — the same rule message text follows.
     contactProc.command = ["bun", root.contactScript, q, "--recency-stdin"]
-    contactProc.stdinEnabled = true
-    contactProc.running = true
-    contactProc.write(root.threadRecencyJson())
-    contactProc.stdinEnabled = false
+    contactProc.seq = contactSeq
+    contactProc.startWithInput(root.threadRecencyJson())
   }
   function acceptNewField() {
     var q = newFieldQuery()
@@ -1164,6 +1192,7 @@ FocusScope {
   }
 
   function exitSearch() {
+    cancelMessageSearch()
     searching = false
     searchResults = []
     searchNote = ""
@@ -1226,9 +1255,10 @@ FocusScope {
     }
     return out
   }
-  function scheduleSearch() {
-    var q = searchFieldQuery()
-    if (q === "") {
+  function scheduleSearch(input) {
+    var query = input === undefined ? searchFieldQuery() : input
+    searchWatch.lastQ = query
+    if (query === "") {
       searchTimer.stop()
       searchSeq++                       // same rule as the contact search (Astra A#5)
       searchResults = []
@@ -1238,8 +1268,9 @@ FocusScope {
       return
     }
     searching = true
-    if (q !== searchQueryRan) searchSeq++
-    searchResults = conversationHits(q)
+    searchSeq++
+    searchQueryRan = ""
+    searchResults = conversationHits(query)
     searchCursor = 0
     searchNote = searchResults.length === 0 ? "searching…" : ""
     searchTimer.restart()
@@ -1265,44 +1296,36 @@ FocusScope {
   // when the runner frees up — same pattern as thread loads.
   property int searchSeq: 0
   property string searchPending: ""
-  function threadIdentitiesJson() {
-    var out = []
-    for (var i = 0; i < threads.length; i++) {
-      var t = threads[i]
-      out.push({
-        chat: t.chat, name: t.name, handle: t.handle, service: t.service,
-        last_ts: t.last_ts, last_from_me: t.last_from_me, last_text: t.last_text
-      })
-    }
-    return JSON.stringify(out)
+  function cancelMessageSearch() {
+    searchSeq++
+    searchPending = ""
+    searchTimer.stop()
+  }
+  function searchThreads() {
+    return threads.map(thread => ({
+      chat: thread.chat, name: thread.name, handle: thread.handle, service: thread.service,
+      last_ts: thread.last_ts, last_from_me: thread.last_from_me, last_text: thread.last_text
+    }))
   }
   function runSearch() {
-    var q = searchFieldQuery()
-    if (q === "") return
-    if (searchProc.running) { searchSeq++; searchPending = q; return }
+    var query = searchFieldQuery()
+    if (query === "") return
     searchSeq++
-    searchQueryRan = q
+    if (searchProc.running) { searchPending = query; return }
+    searchQueryRan = query
     if (searchResults.length === 0) searchNote = "searching…"
     // Invariant: The query is message text once a sentence is pasted in: it rides the
     // same stdin payload as the sidebar identities, never argv (Astra B#2).
     searchProc.command = ["bun", root.searchScript, "--stdin", "40"]
-    searchProc.stdinEnabled = true
-    searchProc.running = true
-    searchProc.write(JSON.stringify({ query: q, threads: JSON.parse(threadIdentitiesJson()) }))
-    searchProc.stdinEnabled = false
+    searchProc.seq = searchSeq
+    searchProc.startWithInput(JSON.stringify({ query: query, threads: searchThreads() }))
   }
 
-  /** Push ping while this conversation is open: reload its bubbles now,
-   *  without waiting for the collector round-trip. Cheap when nothing
-   *  changed; the thread loader already serializes concurrent requests. */
-  // Invariant: A reload REBUILDS every bubble and (when pinned) yanks the view to the
-  // bottom — doing that on every push ping made reading history impossible
-  // (Fred: "FIX SCROLLING!"). While the user is scrolled up, defer; the
-  // reload fires the moment they return to the bottom.
+  // Invariant: A push reload pins the view to the bottom. Defer it while the reader is in history.
   property bool pushPending: false
   function pushReload() {
     if (!inThread || !surfaceOpen) return
-    if (!flick.stick) { pushPending = true; return }
+    if (rendered && !flick.stick) { pushPending = true; return }
     if (threadProc.running && pendingThreadChat !== "") return
     pinToBottom = true
     requestThreadLoad(String(active.chat))
@@ -1345,6 +1368,9 @@ FocusScope {
 
   function composeAndSend(text) {
     if (!inThread) return "not in a thread"
+    if (composeField.text !== "" || draftPath !== "") return "draft already present"
+    if (!String(text || "").trim()) return "empty message"
+    if (composeField.readOnly) return "conversation is read-only"
     composeField.text = String(text || "")
     send()
     return note === "" ? "sent-dispatch" : note
@@ -1378,7 +1404,7 @@ FocusScope {
 
   function send() {
     var text = composeField.text
-    if (!root.inThread) return
+    if (!root.inThread || !outbox) return
 
     // Invariant: "/attach <path>" queues a file from anywhere on this machine as the draft.
     var trimmed = text.trim()
@@ -1392,6 +1418,10 @@ FocusScope {
     }
 
     if (draftPath === "" && trimmed === "") return
+    if (!online) {
+      note = "not sent — bridge offline"
+      return
+    }
     if (!isSendable(root.active)) {
       note = "Read-only — group id unknown — send from your phone"
       return
@@ -1406,22 +1436,16 @@ FocusScope {
         note = "Files cannot be sent to WhatsApp from here yet — text only"
         return
       }
-      if (sendProc.running || fileSendProc.running) {
+      if (outbox.busy) {
         note = "a message is already sending"
         return
       }
       note = "sending…"
-      sendChat = String(root.active.chat)
-      sendText = text
-      // Invariant: send-file.ts owns target resolution (group guid or DM handle).
-      sendDraftPath = draftPath
-      // Invariant: caption on stdin — never in this process's argv (audit #4, war room #1/#13)
-      fileSendProc.command = ["bun", root.sendFileScript, fileTarget, draftPath, "--caption-stdin"]
+      var command = ["bun", root.sendFileScript, fileTarget, draftPath, "--caption-stdin"]
         .concat(/^(SMS|RCS)$/i.test(String(root.active.service || "")) ? ["--service", String(root.active.service).toUpperCase()] : [])
-      fileSendProc.stdinEnabled = true
-      fileSendProc.running = true
-      fileSendProc.write(trimmed !== "" ? text : "")
-      fileSendProc.stdinEnabled = false
+      outbox.enqueue({file: true, chat: String(root.active.chat), command: command,
+                      text: trimmed !== "" ? text : "", path: draftPath})
+      releaseDraft(String(root.active.chat), text, draftPath)
       return
     }
 
@@ -1442,15 +1466,22 @@ FocusScope {
     // --service at all.
     var svc = String(root.active.service || "")
     if (!root.activeIsGroup && !SourceId.isWhatsAppChat(sendTarget) && /^(SMS|RCS)$/i.test(svc)) target = target.concat(["--service", svc.toUpperCase()])
-    var localId = String(++root.nextSendId)
-    root.pendingRevision++
-    root.pendingSends = root.pendingSends.concat([{ chat: chat, text: text, ts: stamp, localId: localId }])
+    var command = root.bridgeArgv(sendTarget, "send").concat(target, ["--yes", "--text-stdin", "--keep-dashes"])
+    var localId = outbox.enqueue({owner: root, chat: chat, text: text, stamp: stamp, command: command,
+                                  matchedRows: SendState.priorDeliveries(root.bubbles, text)})
+    root.reloadTries = 0
     root.bubbles = root.appendPendingBubble(root.bubbles, text, stamp, localId)
     root.pinToBottom = true
-    composeField.text = ""
+    releaseDraft(chat, text, "")
     note = ""
-    root.sendQueue = root.sendQueue.concat([{ chat: chat, text: text, stamp: stamp, localId: localId, target: target }])
-    pumpSend()
+  }
+
+  /** Every window that shows what was sent lets go of it. A draft that another window changed since then stays. */
+  function releaseDraft(chat, text, path) {
+    var latest = drafts[chat]
+    if (fileDrafts[chat] === path) delete fileDrafts[chat]
+    outbox.draftSent(chat, text, path)
+    if (latest && latest !== text) drafts[chat] = latest
   }
 
   /** Local wall clock as a chat.db-style stamp; the pending bubble's ts. */
@@ -1475,39 +1506,48 @@ FocusScope {
     return out
   }
 
-  function failPending(chat, localId, reason, text, stamp) {
-    root.pendingRevision++
-    root.pendingSends = SendState.markSendFailed(root.pendingSends, localId, reason,
-      {chat: chat, localId: localId, text: text, ts: stamp})
-    if (root.inThread && String(root.active.chat) === chat) {
-      if (!root.bubbles.some(function(b) { return b.localId === localId }))
-        root.bubbles = root.appendPendingBubble(root.bubbles, text, stamp, localId)
-      root.bubbles = SendState.markSendFailed(root.bubbles, localId, reason)
+  function showSendFailure(job, reason) {
+    if (!bubbles.some(bubble => bubble.localId === job.localId))
+      bubbles = appendPendingBubble(bubbles, job.text, job.stamp, job.localId)
+    bubbles = SendState.markSendFailed(bubbles, job.localId, reason)
+    if (job.owner === root && composeField.text === "" && !drafts[job.chat]) composeField.text = job.text
+  }
+
+  function sendFileAgain(file) {
+    if (!online) {
+      note = "not sent — bridge offline"
+      return
+    }
+    if (outbox.sendFileAgain(file)) note = "sending…"
+  }
+
+  Connections {
+    target: root.outbox
+    function onDraftSent(chat, text, path) {
+      if (!root.active || String(root.active.chat) !== chat) return
+      if (composeField.text === text) composeField.text = ""
+      if (path !== "" && root.draftPath === path) root.showAttachment("")
+    }
+    function onCompleted(job, error) {
+      if (!root.inThread || String(root.active.chat) !== job.chat) return
+      if (job.file && root.note === "sending…") root.note = ""
+      if (error) {
+        if (job.file) return
+        root.showSendFailure(job, error)
+        root.note = error
+        return
+      }
+      if (!job.file && job.owner === root) {
+        var sentUrls = root.allUrls(job.text)
+        if (root.surfaceOpen && sentUrls.length) root.openShare(sentUrls, true)
+      }
+      root.reloadChat = job.chat
+      reloadTimer.restart()
     }
   }
 
-  /** Start the next queued text send when the wire is free. */
-  function pumpSend() {
-    if (sendProc.running || root.sendQueue.length === 0) return
-    var job = root.sendQueue[0]
-    root.sendQueue = root.sendQueue.slice(1)
-    root.sendChat = job.chat
-    root.sendText = job.text
-    root.sendStamp = job.stamp
-    root.sendLocalId = job.localId
-    sendProc.lastErr = ""
-    root.reloadTries = 0
-    // Invariant: Body on STDIN (--text-stdin), never argv: argv is readable by every
-    // process on this machine and travels through ssh into the Mac's ps.
-    sendProc.command = root.bridgeArgv(job.chat, "send").concat(job.target).concat(["--yes", "--text-stdin", "--keep-dashes"])
-    sendProc.stdinEnabled = true
-    sendProc.running = true
-    sendProc.write(job.text)
-    sendProc.stdinEnabled = false
-  }
-
   property string copyFeedback: ""
-  Process {
+  InputProcess {
     id: copyProc
     onExited: function(code, status) {
       copyTimeout.stop()
@@ -1525,17 +1565,14 @@ FocusScope {
     }
   }
   Timer { id: copyFeedbackTimer; interval: 2200; onTriggered: root.copyFeedback = "" }
-  function copyText(t) {
-    if (t === "") return
+  function copyText(text) {
+    if (text === "") return
     // Invariant: stdin, not argv: message text can be long and can start with "-".
     copyFeedback = ""
     copyFeedbackTimer.stop()
     copyTimeout.restart()
     copyProc.command = ["/usr/bin/wl-copy"]
-    copyProc.stdinEnabled = true
-    copyProc.running = true
-    copyProc.write(t)
-    copyProc.stdinEnabled = false
+    copyProc.startWithInput(text)
   }
   Timer { id: noteTimer; interval: 1500; onTriggered: if (root.note === "copied" || root.note === "sent to LocalSend") root.note = "" }
 
@@ -1559,130 +1596,70 @@ FocusScope {
     return Qt.formatDate(at, date)
   }
 
-  Process {
+  function reconcilePending(chat, remaining) {
+    if (!Array.isArray(remaining)) return
+    outbox.reconcile(chat, remaining)
+    if (reloadTries >= 8 || !remaining.some(send => send.failed !== true)) {
+      reloadTries = 0
+      return
+    }
+    reloadTries++
+    reloadChat = chat
+    reloadTimer.restart()
+  }
+
+  function applySnapshot(snapshot) {
+    if (snapshot.ok !== true) {
+      setThreadState("failed", "", String(snapshot.error || "could not load this thread"))
+      return
+    }
+    var rows = Array.isArray(snapshot.bubbles) ? snapshot.bubbles : []
+    var serialized = JSON.stringify(rows)
+    var seen = SendState.seenThrough(rows, snapshot.partial === true)
+    reconcilePending(threadRunningChat, snapshot.pending)
+
+    var changed = serialized !== bubblesJson
+    if (changed) {
+      bubblesJson = serialized
+      bubbles = rows
+    }
+    setThreadState("ready", seen)
+    if (changed) {
+      pinToBottom = firstLoad || flick.stick
+      firstLoad = false
+      Qt.callLater(autoFetchImages)
+    }
+    markRead(threadRunningChat, seen)
+  }
+
+  InputProcess {
     id: threadProc
     stdout: StdioCollector {
       onStreamFinished: {
-        // Invariant: `opened` matters: a load finishing after the panel closed must not
-        // render into a hidden view or mark the thread read unseen.
         var belongsHere = root.surfaceOpen && root.inThread && String(root.active.chat) === root.threadRunningChat
         if (!belongsHere) return
-        // Invariant: A send or failure happened after this request took its snapshot.
-        // Keep the current bubbles and request a fresh snapshot on exit.
+        // Invariant: A send or failure after the request invalidates its snapshot.
         if (root.threadPendingRevision !== root.pendingRevision) {
           root.requestThreadLoad(root.threadRunningChat)
           return
         }
-        root.loading = false
         try {
-          var d = JSON.parse(text.trim())
-          if (d.ok === true) {
-            var list = Array.isArray(d.bubbles) ? d.bubbles : []
-            var j = JSON.stringify(list)
-            // Invariant: What the eye can now see: the newest ts in THIS snapshot — of
-            // real rows; a pending bubble carries this machine's clock.
-            var seen = ""
-            for (var k = 0; k < list.length; k++) {
-              if (list[k].pending === true) continue
-              var ts = String(list[k].ts || ""); if (ts > seen) seen = ts
-            }
-            // Invariant: thread.ts hands back the sends it is still waiting on for this
-            // chat; keep asking for a few seconds, then leave it to the next
-            // ordinary reload (the bubble stays up either way).
-            if (Array.isArray(d.pending)) {
-              var chat = root.threadRunningChat
-              root.pendingSends = root.pendingSends.filter(function(p) { return p.chat !== chat }).concat(d.pending)
-              if (d.pending.some(function(p) { return p.failed !== true }) && root.reloadTries < 8) {
-                root.reloadTries++
-                root.reloadChat = chat
-                reloadTimer.restart()
-              } else {
-                root.reloadTries = 0
-              }
-            }
-            if (j === root.bubblesJson) {
-              // Performance: Nothing changed — do NOT rebuild the Repeater (a rebuild
-              // resets scroll and re-decodes every image). Push pings mostly
-              // produce identical content; this makes them free.
-              root.rendered = true
-              root.seenTs = seen
-              root.markRead(root.threadRunningChat, seen)
-              return
-            }
-            root.bubblesJson = j
-            root.bubbles = list
-            root.rendered = true
-            root.seenTs = seen
-            // Invariant: Pin only on the thread's FIRST load or when the user was
-            // already at the bottom — never while they read history.
-            root.pinToBottom = root.firstLoad || flick.stick
-            root.firstLoad = false
-            Qt.callLater(root.autoFetchImages)
-            // Invariant: A dot means "looked at", so clear it only after content loaded —
-            // and only through what loaded, never the sidebar's newer ts.
-            root.markRead(root.threadRunningChat, seen)
-          } else {
-            root.bubbles = []
-            root.rendered = false
-            root.note = String(d.error || "could not load this thread")
-          }
-        } catch (e) {
-          root.bubbles = []
-          root.rendered = false
-          root.note = "could not load this thread"
+          root.applySnapshot(JSON.parse(text.trim()))
+        } catch (error) {
+          root.setThreadState("failed", "", "could not load this thread")
         }
       }
     }
-    onExited: function(code, status) {
+    onJobFinished: function(code, status) {
       var completedChat = root.threadRunningChat
       var belongsHere = root.inThread && String(root.active.chat) === completedChat
       root.threadRunningChat = ""
-      if (belongsHere && root.pendingThreadChat === "") root.loading = false
-      if (belongsHere && code !== 0) root.note = "thread loader failed (exit " + code + ")"
+      if (belongsHere && root.pendingThreadChat === "" && (root.loading || code !== 0))
+        root.setThreadState("failed", "", "thread loader failed (exit " + code + ")")
       if (root.pendingThreadChat !== "") Qt.callLater(root.startNextThreadLoad)
     }
   }
 
-  Process {
-    id: sendProc
-    property string lastErr: ""
-    // Invariant: imsg-send says WHY it refused (too long, not authorized, no SMS chat) on
-    // stderr; "send failed (exit 1)" told the user nothing (war room #24).
-    stderr: StdioCollector { onStreamFinished: sendProc.lastErr = text.trim().split("\n").filter(function(l) { return l.trim() !== "" }).pop() || "" }
-    onExited: function(code, status) {
-      var completedChat = root.sendChat
-      var completedText = root.sendText
-      var completedStamp = root.sendStamp
-      var completedId = root.sendLocalId
-      var belongsHere = root.inThread && String(root.active.chat) === completedChat
-      root.sendChat = ""
-      root.sendText = ""
-      root.sendStamp = ""
-      root.sendLocalId = ""
-      if (code === 0) {
-        // Invariant: A URL you just SHARED opens the sheet too (Fred, 2.3.0): send it,
-        // then offer the QR / LocalSend / copy for the same link.
-        var sentUrls = root.allUrls(completedText)
-        if (belongsHere && sentUrls.length > 0) Qt.callLater(function() { root.openShare(sentUrls, true) })
-        // Invariant: The bubble is already up; reload to swap it for the real row.
-        root.reloadChat = completedChat
-        reloadTimer.restart()
-      } else {
-        // Invariant: Keep the failed bubble; put the words back in the field (unless a
-        // newer draft is there), and the reason is on the status line.
-        var reason = code === 69 || code === 255 ? "Mac unreachable"
-          : sendProc.lastErr !== "" ? sendProc.lastErr : "Send failed (exit " + code + ")"
-        root.failPending(completedChat, completedId, reason, completedText, completedStamp)
-        if (belongsHere) {
-          if (composeField.text === "") composeField.text = completedText
-          if (code === 69 || code === 255) root.note = "not sent — Mac unreachable"
-          else root.note = (sendProc.lastErr !== "" ? "send failed: " + sendProc.lastErr : "send failed (exit " + code + ")")
-        }
-      }
-      if (belongsHere) composeField.forceActiveFocus()
-      Qt.callLater(root.pumpSend)
-    }
-  }
 
   // Invariant: Attachment fetcher: one job at a time off root.fetchQueue.
   Process {
@@ -1747,11 +1724,12 @@ FocusScope {
   // Invariant: Clipboard snapshot (Ctrl+V): image → draft chip, text → insert at cursor.
   Process {
     id: pasteProc
+    property int revision: 0
     stdout: StdioCollector {
       onStreamFinished: {
         // Invariant: A slow clipboard read must never attach content to a conversation
         // the user has since navigated away from (Codex finding #2).
-        if (!root.inThread || String(root.active.chat) !== root.pasteChat) return
+        if (!root.inThread || root.attachmentRevision !== pasteProc.revision) return
         try {
           var d = JSON.parse(text.trim())
           if (d.kind === "image" || d.kind === "file") root.setDraft(String(d.path || ""))
@@ -1763,43 +1741,11 @@ FocusScope {
     }
   }
 
-  // Invariant: File send via send-file.ts (target resolution + stdin transfer live there).
-  Process {
-    id: fileSendProc
-    stdout: StdioCollector {
-      onStreamFinished: {
-        var belongsHere = root.inThread && String(root.active.chat) === root.sendChat
-        var ok = false, err = "file send failed"
-        try {
-          var d = JSON.parse(text.trim())
-          ok = d.ok === true
-          if (!ok) err = d.online === false ? "not sent — Mac unreachable" : String(d.error || err)
-        } catch (e) { /* fall through */ }
-        if (ok) {
-          // Invariant: Only clear the draft this send actually shipped — the user may
-          // have queued a NEWER file while this one was in flight.
-          if (root.draftPath === root.sendDraftPath) root.clearDraft()
-          if (belongsHere) {
-            root.note = ""
-            if (composeField.text === root.sendText) composeField.text = ""
-          }
-          root.reloadChat = root.sendChat
-          reloadTimer.restart()
-        } else if (belongsHere) {
-          root.note = err
-        }
-        root.sendChat = ""
-        root.sendText = ""
-        if (belongsHere) composeField.forceActiveFocus()
-      }
-    }
-  }
 
 
-  Process {
+  InputProcess {
     id: contactProc
     property int seq: 0
-    onStarted: seq = root.contactSeq
     stdout: StdioCollector {
       onStreamFinished: {
         if (!root.newMode || contactProc.seq !== root.contactSeq) return // Esc'd or superseded
@@ -1823,10 +1769,9 @@ FocusScope {
     }
   }
 
-  Process {
+  InputProcess {
     id: searchProc
     property int seq: 0
-    onStarted: seq = root.searchSeq
     stdout: StdioCollector {
       onStreamFinished: {
         if (!root.searching || searchProc.seq !== root.searchSeq) return // Esc'd or superseded
@@ -1859,7 +1804,7 @@ FocusScope {
     id: newSearchWatch
     interval: 50
     repeat: true
-    running: root.newMode
+    running: root.surfaceOpen && root.newMode
     property string lastQ: ""
     onRunningChanged: lastQ = ""
     onTriggered: {
@@ -1871,7 +1816,7 @@ FocusScope {
   }
   Timer {
     id: newSearchTimer
-    interval: 150
+    interval: 90
     repeat: false
     onTriggered: {
       if (!root.newMode) return
@@ -1889,7 +1834,7 @@ FocusScope {
     id: searchWatch
     interval: 50
     repeat: true
-    running: searchField.activeFocus || root.searching
+    running: root.surfaceOpen && (searchField.activeFocus || root.searching)
     property string lastQ: ""
     onRunningChanged: lastQ = ""
     onTriggered: {
@@ -1901,7 +1846,7 @@ FocusScope {
   }
   Timer {
     id: searchTimer
-    interval: 150
+    interval: 90
     repeat: false
     onTriggered: {
       if (root.searchFieldQuery() === "") return
@@ -2168,43 +2113,22 @@ FocusScope {
           }
           trailingControl: RowLayout {
             spacing: Style.space(8)
-            PanelActionButton {
+            HeaderButton {
               id: markAllBtn
               visible: root.online && root.listShowing && root.unread > 0
                        && !root.searchShowing && !root.newMode
-              iconText: markAllMetrics.text
-              fontSize: root.fontCaption
+              iconText: "\u{F012C} Mark All"
               tooltipText: "Here only — your phone keeps its own badge"
-              bordered: true
-              foreground: root.foreground
-              hoverColor: root.accent
-              fontFamily: root.fontFamily
-              Layout.preferredWidth: markAllMetrics.width + root.buttonPadding
-              Layout.preferredHeight: size
               onClicked: root.markAllRead()
             }
-            PanelActionButton {
+            HeaderButton {
               visible: root.online && !root.newMode && !root.searchShowing
-              iconText: newMsgMetrics.text
-              fontSize: root.fontCaption
-              bordered: true
-              foreground: root.foreground
-              hoverColor: root.accent
-              fontFamily: root.fontFamily
-              Layout.preferredWidth: newMsgMetrics.width + root.buttonPadding
-              Layout.preferredHeight: size
+              iconText: "\u{F0415} New"
               onClicked: root.startNew()
             }
-            PanelActionButton {
+            HeaderButton {
               visible: root.online && !root.splitView
-              iconText: openAppMetrics.text
-              fontSize: root.fontCaption
-              bordered: true
-              foreground: root.foreground
-              hoverColor: root.accent
-              fontFamily: root.fontFamily
-              Layout.preferredWidth: openAppMetrics.width + root.buttonPadding
-              Layout.preferredHeight: size
+              iconText: "\u{F03CC} App"
               onClicked: root.openApp()
             }
           }
@@ -2236,28 +2160,10 @@ FocusScope {
           interactive: contentHeight > height
           ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
-          // Invariant: Wheel scrolling is DIRECT, 1:1 — no animation. Two animated
-          // schemes (restarted easing, SmoothedAnimation chase) both fought
-          // the MX Master's hi-res event flood and felt broken; hi-res
-          // wheels are smooth by HARDWARE, so applying each delta
-          // immediately is what a browser does and what reads as smooth.
-          // The handler owns the event outright so the Flickable's own
-          // wheel path can never double-apply it.
-          // MouseArea.onWheel, NOT WheelHandler: instrumentation proved the
-          // WheelHandler never received a single event on this stack — every
-          // "stride" tweak was a placebo and the Flickable's native kinetic
-          // path (the decaying one) was doing the scrolling. Omarchy's own
-          // panels use MouseArea.onWheel; it works. NoButton + z:-1 so it
-          // never steals clicks/hover from the rows above it.
-          MouseArea {
-            anchors.fill: parent
-            z: -1
-            acceptedButtons: Qt.NoButton
-            onWheel: function(wheel) {
-              var d = wheel.pixelDelta.y !== 0 ? wheel.pixelDelta.y * 3.0 : wheel.angleDelta.y * 4.5
+          ScrollArea {
+            onScrolled: function(delta) {
               var max = Math.max(0, threadFlick.contentHeight - threadFlick.height)
-              threadFlick.contentY = Math.max(0, Math.min(max, threadFlick.contentY - d))
-              wheel.accepted = true
+              threadFlick.contentY = Math.max(0, Math.min(max, threadFlick.contentY - delta))
             }
           }
 
@@ -2329,6 +2235,7 @@ FocusScope {
               font.family: root.fontFamily
               font.pixelSize: root.fontBodySmall
               onAccepted: root.acceptNewField()
+              onTextEdited: root.scheduleContactSearch(text.trim())
               Keys.onEscapePressed: root.exitNew()
               Keys.onPressed: function(event) {
                 if (event.key === Qt.Key_Down) {
@@ -2437,6 +2344,7 @@ FocusScope {
               font.family: root.fontFamily
               font.pixelSize: root.fontBodySmall
               onAccepted: root.acceptSearchField()
+              onTextEdited: root.scheduleSearch(text.trim())
               onActiveFocusChanged: if (activeFocus && !root.searching) root.searching = true
               Keys.onEscapePressed: root.exitSearch()
               Keys.onPressed: function(event) {
@@ -2470,7 +2378,7 @@ FocusScope {
 
               Repeater {
                 id: pinnedRepeater
-                model: pinnedGrid.visible ? root.pinnedThreads : []
+                model: root.surfaceOpen && pinnedGrid.visible ? root.pinnedThreads : []
                 delegate: Rectangle {
                   id: pinnedTile
                   required property var modelData
@@ -2582,7 +2490,7 @@ FocusScope {
                       // the pinned circle; the ring keeps it readable on a photo.
                       Rectangle {
                         id: pinnedUnreadDot
-                        visible: modelData.unread > 0
+                        visible: root.needsAttention(modelData)
                         width: Style.space(14); height: width; radius: width / 2
                         anchors.left: parent.left
                         anchors.top: parent.top
@@ -2609,7 +2517,7 @@ FocusScope {
                       color: root.foreground
                       font.family: root.fontFamily
                       font.pixelSize: root.fontCaption
-                      font.bold: modelData.unread > 0
+                      font.bold: root.needsAttention(modelData)
                     }
                   }
                 }
@@ -2710,18 +2618,34 @@ FocusScope {
               spacing: 0
               Repeater {
                 id: chronologicalRepeater
-                model: root.online && root.listShowing && !root.searchShowing && !root.newMode ? root.unpinnedThreads : []
-                delegate: Rectangle {
-                  id: threadRow
+                model: root.surfaceOpen && root.online ? root.unpinnedThreads : []
+                delegate: Item {
+                  id: rowSlot
                   required property var modelData
                   required property int index
-                  readonly property bool highlighted: rowHover.hovered || (hasCursor && root.cursorShown)
-                  readonly property bool hasCursor: root.cursorChat === String(modelData.chat)
-                  onHasCursorChanged: if (hasCursor) root.cursorRow = threadRow
+                  readonly property bool highlighted: chronologicalRows.hoveredRow === index || (hasCursor && root.cursorShown)
+                  readonly property bool hasCursor: chronologicalRows.visible && root.cursorChat === String(modelData.chat)
+                  onHasCursorChanged: if (hasCursor) root.cursorRow = rowSlot
 
                   Layout.fillWidth: true
+                  property real rowHeight: Style.space(root.splitView ? 70 : 58)
+                  Layout.preferredHeight: rowHeight
+                  readonly property real viewportY: chronologicalRows.y + y - threadFlick.contentY
+                  Loader {
+                    anchors.fill: parent
+                    active: (index === 0 || rowSlot.y > 0) && rowSlot.viewportY < threadFlick.height + 160
+                            && rowSlot.viewportY > -320
+                    sourceComponent: ThreadPreview { threadRow: rowSlot }
+                  }
+                }
+
+                component ThreadPreview: Item {
+                  required property Item threadRow
+                  readonly property var modelData: threadRow.modelData
+                  readonly property int index: threadRow.index
                   implicitHeight: rowRow.implicitHeight + Style.space(root.splitView ? 30 : 18)
-                  color: "transparent"
+                  onImplicitHeightChanged: threadRow.rowHeight = implicitHeight
+                  Component.onCompleted: threadRow.rowHeight = implicitHeight
 
                   // Invariant: FORK (Dave, 2026-09-13): the hover highlight is its own
                   // rectangle, half a master margin WIDER than the row on each
@@ -2736,7 +2660,7 @@ FocusScope {
                     z: -1
                     radius: Style.cornerRadius
                     color: threadRow.highlighted ? root.hoverFill
-                         : (threadRow.modelData.unread > 0 ? root.unreadFill : "transparent")
+                         : (root.needsAttention(threadRow.modelData) ? root.unreadFill : "transparent")
                   }
 
                   HoverHandler {
@@ -2843,7 +2767,7 @@ FocusScope {
                         color: "transparent"
                         border.width: 2
                         border.color: root.accent
-                        visible: modelData.unread > 0
+                        visible: root.needsAttention(modelData)
                       }
                     }
 
@@ -2863,16 +2787,16 @@ FocusScope {
                           // bold and in the accent — and the separate dot is
                           // gone. Upstream keeps the name a constant semibold
                           // and puts the signal in the dot beside it.
-                          color: modelData.unread > 0 ? root.accent : root.foreground
+                          color: root.needsAttention(modelData) ? root.accent : root.foreground
                           font.family: root.fontFamily
                           font.pixelSize: root.fontBodySmall
-                          font.weight: modelData.unread > 0 ? Font.Bold : Font.DemiBold
+                          font.weight: root.needsAttention(modelData) ? Font.Bold : Font.DemiBold
                         }
                         Text {
                           id: timeLabel
                           text: root.fmtTime(modelData.last_ts)
                           textFormat: Text.PlainText
-                          color: modelData.unread > 0 ? root.mineFill : root.dim
+                          color: root.needsAttention(modelData) ? root.mineFill : root.dim
                           font.family: root.fontFamily
                           font.pixelSize: root.fontCaption
                         }
@@ -2928,7 +2852,6 @@ FocusScope {
                       && !(root.cursorShown && root.unpinnedThreads[index + 1]
                         && root.cursorChat === String(root.unpinnedThreads[index + 1].chat))
                   }
-
                 }
               }
             }
@@ -3061,30 +2984,8 @@ FocusScope {
             Qt.callLater(root.pushReload)
           }
 
-          // Invariant: Wheel scrolling is DIRECT, 1:1 — no animation. Two animated
-          // schemes (restarted easing, SmoothedAnimation chase) both fought
-          // the MX Master's hi-res event flood and felt broken; hi-res
-          // wheels are smooth by HARDWARE, so applying each delta
-          // immediately is what a browser does and what reads as smooth.
-          // The handler owns the event outright so the Flickable's own
-          // wheel path can never double-apply it.
-          // MouseArea.onWheel, NOT WheelHandler: instrumentation proved the
-          // WheelHandler never received a single event on this stack — every
-          // "stride" tweak was a placebo and the Flickable's native kinetic
-          // path (the decaying one) was doing the scrolling. Omarchy's own
-          // panels use MouseArea.onWheel; it works. NoButton + z:-1 so it
-          // never steals clicks/hover from the rows above it.
-          MouseArea {
-            anchors.fill: parent
-            z: -1
-            acceptedButtons: Qt.NoButton
-            onWheel: function(wheel) {
-              var d = wheel.pixelDelta.y !== 0 ? wheel.pixelDelta.y * 3.0 : wheel.angleDelta.y * 4.5
-              // Invariant: the wheel bypasses Flickable movement signals — the helper
-              // maintains the bottom-stick too
-              root.scrollConversation(-d)
-              wheel.accepted = true
-            }
+          ScrollArea {
+            onScrolled: delta => root.scrollConversation(-delta)
           }
 
           // Invariant: The bubble cursor: one translucent band behind the selected row,
@@ -3116,11 +3017,12 @@ FocusScope {
 
             Repeater {
               id: bubbleRepeater
-              model: root.inThread ? root.bubbles : []
+              model: ListModel { id: bubbleSlots }
               delegate: ColumnLayout {
                 id: bubbleRow
-                required property var modelData
                 required property int index
+                readonly property var modelData: root.bubbles[index] || ({})
+                visible: index < root.bubbles.length
                 readonly property bool mine: modelData.from_me === true
                 readonly property bool hasCursor: root.bubbleCursor === index
                 onHasCursorChanged: if (hasCursor) root.bubbleCursorItem = bubbleRow
@@ -3614,6 +3516,65 @@ FocusScope {
           foreground: root.foreground
         }
 
+        Repeater {
+          model: root.failedFiles
+          delegate: ColumnLayout {
+            id: failedFile
+            required property var modelData
+            Layout.fillWidth: true
+            Layout.leftMargin: root.sideGutter
+            Layout.rightMargin: root.sideGutter
+            spacing: Style.space(4)
+            Text {
+              Layout.fillWidth: true
+              text: "📎 " + root.fileLabel(failedFile.modelData.path)
+                + (failedFile.modelData.text !== "" ? " · " + failedFile.modelData.text : "")
+              textFormat: Text.PlainText
+              wrapMode: Text.Wrap
+              maximumLineCount: 3
+              elide: Text.ElideRight
+              color: root.foreground
+              font.family: root.fontFamily
+              font.pixelSize: root.fontBodySmall
+            }
+            Text {
+              Layout.fillWidth: true
+              text: "⚠ Not Delivered · " + failedFile.modelData.reason
+              textFormat: Text.PlainText
+              wrapMode: Text.Wrap
+              color: root.urgent
+              font.bold: true
+              font.family: root.fontFamily
+              font.pixelSize: root.fontCaption
+            }
+            RowLayout {
+              spacing: Style.space(6)
+              ContactButton {
+                text: "Send again"
+                focusPolicy: Qt.NoFocus
+                foreground: root.foreground
+                accent: root.accent
+                fontFamily: root.fontFamily
+                fontSize: root.fontCaption
+                onClicked: root.sendFileAgain(failedFile.modelData)
+                // Invariant: The rows move when a file leaves, so the second press of a double click could
+                // reach the next file. It counts as no press.
+                onDoubleClicked: {}
+              }
+              ContactButton {
+                text: "Remove"
+                focusPolicy: Qt.NoFocus
+                foreground: root.foreground
+                accent: root.accent
+                fontFamily: root.fontFamily
+                fontSize: root.fontCaption
+                onClicked: root.outbox.removeFailedFile(failedFile.modelData)
+                onDoubleClicked: {}
+              }
+            }
+          }
+        }
+
         RowLayout {
           Layout.fillWidth: true
           Layout.leftMargin: root.sideGutter
@@ -3629,9 +3590,7 @@ FocusScope {
             Text {
               id: draftText
               anchors.centerIn: parent
-              text: "📎 " + (root.draftLabel.length > 40
-                              ? root.draftLabel.slice(0, 37) + "…"
-                              : root.draftLabel) + "   ✕"
+              text: "📎 " + root.draftLabel + "   ✕"
               textFormat: Text.PlainText
               color: root.mineText
               font.family: root.fontFamily
@@ -3720,7 +3679,9 @@ FocusScope {
                 // the draft; leaving a thread nulls active BEFORE clearing, so the
                 // draft stays. Loading a draft in openThread fires this too and
                 // writes the same text back, which is harmless.
-                onTextChanged: if (root.active) root.drafts[String(root.active.chat)] = text
+                onTextChanged: {
+                  if (root.active) root.drafts[String(root.active.chat)] = text
+                }
                 // Invariant: NEVER disabled: this field is the panel's exclusive keyboard-focus
                 // holder, and disabling the focused editor dismisses the whole
                 // panel (0.7.2 postmortem; Codex design review #8). readOnly

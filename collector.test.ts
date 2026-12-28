@@ -17,7 +17,6 @@ import {
   fetchGroups,
   groupName,
   dedupeSelfEcho,
-  mergeTapbacks,
   isGroupChat,
   displayName,
   messagePreview,
@@ -1796,12 +1795,9 @@ describe("blip-setup installs the auto-update watcher (repo owns its unit)", () 
     const { mkdirSync, writeFileSync, existsSync } = require("node:fs");
     const fake = join(tmpdir(), "blip-watch-fakebin-" + process.pid);
     mkdirSync(fake, { recursive: true });
-    // Invariant: fake lock probe: plays back one state per call from the states file
     writeFileSync(join(fake, "lock"), [
       "#!/bin/sh",
-      `n=$(cat "$STATE_DIR/n" 2>/dev/null || echo 0)`,
-      `echo $((n + 1)) > "$STATE_DIR/n"`,
-      `s=$(sed -n "$((n + 1))p" "$STATE_DIR/states")`,
+      "IFS= read -r s || exit 3",
       'if [ "$s" = unlocked ]; then echo unlocked; exit 0; elif [ "$s" = garbage ]; then echo unknown; exit 3; else echo locked; exit 1; fi',
     ].join("\n"), { mode: 0o755 });
 
@@ -1811,13 +1807,11 @@ describe("blip-setup installs the auto-update watcher (repo owns its unit)", () 
       const bin = join(home, ".local", "bin");
       mkdirSync(bin, { recursive: true });
       writeFileSync(join(bin, "blip-auto-update"), '#!/bin/sh\necho fired >> "$HOME/fired.log"\n', { mode: 0o755 });
-      const stateDir = mkdtempSync(join(tmpdir(), "blip-watch-states-"));
-      writeFileSync(join(stateDir, "states"), states.join("\n") + "\n");
       const res = spawnSync("bash", [watch], {
+        input: states.join("\n") + "\n",
         encoding: "utf8",
         env: {
           HOME: home, PATH: "/usr/bin:/bin",
-          STATE_DIR: stateDir,
           BLIP_WATCH_LOCK_CMD: join(fake, "lock"),
           BLIP_WATCH_POLLS: String(states.length),
           BLIP_WATCH_SETTLE: "0",
@@ -2132,41 +2126,163 @@ describe("spam_keywords auto-hiding", () => {
     const seenCalls: { cmd: string; args: string[]; input: string }[] = [];
     const scan = scanKeywordHistory(["unsubscribe", "ActBlue"], ((cmd: string, args: string[], opts: any) => {
       seenCalls.push({ cmd, args, input: String(opts?.input ?? "") });
-      if (cmd.endsWith("/imsg")) {
-        return {
-          status: 0,
-          stdout: JSON.stringify([
-            msg({ chat: "+15550100094", handle: "+15550100094", from_me: true, text: "Please unsubscribe me" }),
-          ]),
-          stderr: "",
-        };
-      }
-      return {
-        status: 0,
-        stdout: JSON.stringify([
-          msg({ chat: "15550100095@c.us", handle: "15550100095@c.us", from_me: true, text: "Sent ActBlue link earlier" }),
-        ]),
-        stderr: "",
-      };
+      const match = cmd.endsWith("/imsg")
+        ? { chat: "+15551234567", index: 0 }
+        : { chat: "fixture@c.us", index: 1 };
+      return { status: 0, stdout: JSON.stringify({ complete: true, matches: [match] }) };
     }) as any);
 
     expect(scan.complete).toBe(true);
+    expect(seenCalls).toHaveLength(2);
     // Invariant: Phrases travel on stdin only, never argv.
     for (const c of seenCalls) {
+      expect(c.args).toContain("--history");
       expect(c.args.join(" ")).not.toContain("unsubscribe");
       expect(c.args.join(" ")).not.toContain("ActBlue");
     }
     const km = updateKeywordMuted(
-      {},
-      scan.msgs,
+      scan.matches,
+      [],
       [chatRow("15550100096@c.us", "I replied unsubscribe", true)],
       ["ActBlue"],
       cfg,
     );
     expect(km).toEqual({
-      "+15550100094": keywordDigest("unsubscribe"),
-      "15550100095@c.us": keywordDigest("ActBlue"),
+      "+15551234567": keywordDigest("unsubscribe"),
+      "fixture@c.us": keywordDigest("ActBlue"),
       "15550100096@c.us": keywordDigest("unsubscribe"),
     });
   });
+});
+
+test("partial keyword scans retry only unfinished bridges and distrust old arrays", () => {
+  const { scanKeywordHistory, keywordDigest } = require("./collector");
+  const phrase = "sample phrase";
+  const digest = keywordDigest(phrase);
+  const calls: string[] = [];
+  const run = (cmd: string) => {
+    const mac = cmd.endsWith("/imsg");
+    calls.push(mac ? "mac" : "wa");
+    return { status: 0, stdout: JSON.stringify({complete: mac, matches: [{chat: "chat1", index: 0}]}) };
+  };
+  const partial = scanKeywordHistory([phrase], run);
+  expect(partial.complete).toBe(false);
+  expect(partial.matches.chat1).toBe(digest);
+  expect(partial.scannedKeywords).toEqual([]);
+  const retry = scanKeywordHistory([phrase], run, partial.scans);
+  expect(calls).toEqual(["mac", "wa", "wa"]);
+  expect(retry.complete).toBe(false);
+  for (const value of [[], {complete: true}, {complete: true, matches: [{chat: "chat1", index: 1}]}]) {
+    expect(scanKeywordHistory([phrase], () => ({status: 0, stdout: JSON.stringify(value)})).complete).toBe(false);
+  }
+  const end = '{"complete":true,"matches":[]}';
+  for (const line of ['{"matches":7}', '{"matches":[{"chat":"chat1","index":1}]}', "null", "7"]) {
+    expect(scanKeywordHistory([phrase], () => ({status: 0, stdout: line + "\n" + end})).complete).toBe(false);
+  }
+  const done = scanKeywordHistory([phrase], () => ({status: 0, stdout: '{"complete":true,"matches":[]}'}), partial.scans);
+  expect(done.scannedKeywords).toEqual([digest]);
+  expect(JSON.stringify(done.scans)).not.toContain(phrase);
+  expect(scanKeywordHistory([phrase], () => { throw Error("already scanned") }, done.scans).complete).toBe(true);
+});
+
+describe("a keyword scan that does not finish", () => {
+  const { scanKeywordHistory, keywordDigest } = require("./collector") as typeof import("./collector");
+  const MINUTE = 60_000;
+  const DAY = 24 * 60 * MINUTE;
+
+  function scanner(reply: (mac: boolean) => object) {
+    const calls: string[] = [];
+    const run = ((cmd: string) => {
+      const mac = cmd.endsWith("/imsg");
+      calls.push(mac ? "mac" : "wa");
+      return reply(mac);
+    }) as any;
+    return { calls, run };
+  }
+  const oneChatFails = (mac: boolean) => ({ status: 0, stdout: JSON.stringify({ complete: mac, matches: [] }) });
+
+  test("counts the wait from the end of a slow scan", () => {
+    let now = DAY;
+    const { calls, run } = scanner(oneChatFails);
+    const slow = ((...call: Parameters<typeof run>) => { now += 45_000; return run(...call); }) as any;
+    const first = scanKeywordHistory(["sample"], slow, undefined, { clock: () => now });
+    now += MINUTE - 1;
+    scanKeywordHistory(["sample"], slow, first.scans, { clock: () => now, unfinished: first.unfinished });
+    expect(calls).toEqual(["mac", "wa"]);
+  });
+
+  test("waits longer after each failure, a day at most, and leaves the other bridge alone", () => {
+    const { calls, run } = scanner(oneChatFails);
+    let now = 1_000_000;
+    let last = scanKeywordHistory(["sample"], run, undefined, { clock: () => now });
+    expect(calls).toEqual(["mac", "wa"]);
+    const waits: number[] = [];
+    for (let attempt = 0; attempt < 14; attempt++) {
+      const triedAt = now;
+      const before = calls.length;
+      for (now += MINUTE; ; now += MINUTE) {
+        last = scanKeywordHistory(["sample"], run, last.scans, { clock: () => now, unfinished: last.unfinished });
+        if (calls.length > before) break;
+      }
+      waits.push((now - triedAt) / MINUTE);
+    }
+    expect(waits).toEqual([1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 1440, 1440, 1440]);
+    expect(calls.filter((call) => call === "mac")).toHaveLength(1);
+  });
+
+  test("starts again at once for other phrases or a clock that was set back, and forgets the wait on success", () => {
+    const { calls, run } = scanner(oneChatFails);
+    const now = 5 * DAY;
+    const first = scanKeywordHistory(["sample"], run, undefined, { clock: () => now });
+    const again = (phrases: string[], at: number) => {
+      calls.length = 0;
+      return scanKeywordHistory(phrases, run, first.scans, { clock: () => at, unfinished: first.unfinished });
+    };
+    expect(again(["sample"], now + 1).unfinished).toEqual(first.unfinished);
+    expect(calls).toEqual([]);
+    again(["sample", "other"], now + 1);
+    expect(calls).toContain("wa");
+    again(["sample"], now - DAY);
+    expect(calls).toEqual(["wa"]);
+    const finished = scanKeywordHistory(["sample"], scanner(() => ({ status: 0, stdout: '{"complete":true,"matches":[]}' })).run,
+      first.scans, { clock: () => now + DAY, unfinished: first.unfinished });
+    expect(finished.complete).toBe(true);
+    expect(finished.unfinished).toEqual({});
+  });
+
+  test("does not count a bridge that is offline as tried", () => {
+    const { calls, run } = scanner(oneChatFails);
+    const answered = { imessage: true, whatsapp: false };
+    const scan = scanKeywordHistory(["sample"], run, undefined, { answered });
+    expect(calls).toEqual(["mac"]);
+    expect(scan.complete).toBe(false);
+    expect(scan.unfinished).toEqual({});
+  });
+
+  test("keeps the matches that arrived before the time ran out", () => {
+    const stdout = '{"matches":[{"chat":"a@c.us","index":0}]}\n{"matches":[{"chat":"b@c.us","index":0}]}\n{"matches":[{"chat":"c@c';
+    const { run } = scanner((mac) => mac ? oneChatFails(true) : { status: null, signal: "SIGTERM", stdout });
+    const scan = scanKeywordHistory(["sample"], run);
+    const digest = keywordDigest("sample");
+    expect(scan.matches).toEqual({ "a@c.us": digest, "b@c.us": digest });
+    expect(scan.scans).toEqual({ imessage: [digest], whatsapp: [] });
+  });
+
+  test("the wait survives in state.json, and a damaged one is dropped", () => {
+    const file = join(tmp(), "state.json");
+    const digest = keywordDigest("sample");
+    const whatsapp = { digests: [digest], failures: 3, triedAt: DAY };
+    writeFileSync(file, JSON.stringify({ unfinishedKeywordScans: { whatsapp, imessage: { ...whatsapp, failures: "3" }, other: whatsapp } }));
+    expect(loadState(file).unfinishedKeywordScans).toEqual({ whatsapp });
+  });
+});
+
+test("keyword scans migrate away from capped legacy completions and restore only digests", () => {
+  const {keywordDigest} = require("./collector");
+  const file = join(tmp(), "state.json");
+  const digest = keywordDigest("sample");
+  writeFileSync(file, JSON.stringify({scannedKeywords: [digest]}));
+  expect(loadState(file).scannedKeywords ?? []).toEqual([]);
+  writeFileSync(file, JSON.stringify({keywordScans: {imessage: [digest, "sample"], whatsapp: []}}));
+  expect(loadState(file).keywordScans).toEqual({imessage: [digest], whatsapp: []});
 });

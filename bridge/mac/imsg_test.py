@@ -10,6 +10,7 @@ import os
 import sqlite3
 import tempfile
 import unittest
+from unittest import mock
 from types import SimpleNamespace
 
 
@@ -23,6 +24,26 @@ def load_imsg():
 
 
 imsg = load_imsg()
+
+
+class KeywordHistoryTests(unittest.TestCase):
+    def test_scans_every_match_and_returns_no_message_text(self):
+        con = sqlite3.connect(":memory:")
+        self.addCleanup(con.close)
+        con.row_factory = sqlite3.Row
+        con.execute("CREATE TABLE chat (chat_identifier, room_name, handle, text, attributedBody, balloon_bundle_id, payload_data)")
+        con.executemany("INSERT INTO chat VALUES (?, NULL, NULL, ?, NULL, NULL, NULL)",
+                        [("chat1", "sample")] * 201 + [("chat2", "sAmPlE"), ("chat3", "no match")])
+        args = SimpleNamespace(history=True, stdin=True, json=True, query="", n=200, chrono=False, rich=False, no_names=True)
+        output = io.StringIO()
+        with mock.patch.object(imsg, "base_select", return_value="SELECT * FROM (SELECT *, 0 AS date FROM chat) m"), \
+             mock.patch.object(imsg.sys, "stdin", io.StringIO('["sample"]')), contextlib.redirect_stdout(output):
+            imsg.cmd_search(con, args)
+        self.assertEqual([json.loads(line) for line in output.getvalue().splitlines()], [
+            {"matches": [{"chat": "chat1", "index": 0}]},
+            {"matches": [{"chat": "chat2", "index": 0}]},
+            {"complete": True, "matches": []},
+        ])
 
 
 class ShortNameTests(unittest.TestCase):
@@ -45,6 +66,7 @@ class ShortNameTests(unittest.TestCase):
 class ChatProjectionTests(unittest.TestCase):
     def test_chat_json_deduplicates_parallel_service_rows(self):
         con = sqlite3.connect(":memory:")
+        self.addCleanup(con.close)
         con.row_factory = sqlite3.Row
         con.executescript("""
             CREATE TABLE chat (
@@ -88,6 +110,7 @@ class ChatProjectionTests(unittest.TestCase):
 
     def test_chat_json_labels_an_attachment_without_leaking_placeholder_text(self):
         con = sqlite3.connect(":memory:")
+        self.addCleanup(con.close)
         con.row_factory = sqlite3.Row
         con.executescript("""
             CREATE TABLE chat (
@@ -132,6 +155,7 @@ class ChatProjectionTests(unittest.TestCase):
 
     def test_named_group_migrations_coalesce_only_with_the_same_participants(self):
         con = sqlite3.connect(":memory:")
+        self.addCleanup(con.close)
         con.row_factory = sqlite3.Row
         con.executescript("""
             CREATE TABLE chat (

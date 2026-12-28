@@ -10,6 +10,7 @@ import plistlib
 import sqlite3
 import sys
 import unittest
+from contextlib import closing
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
@@ -34,16 +35,16 @@ def archive(root: dict) -> bytes:
     exactly the shape Messages writes for an MSMessage payload."""
     objs: list = ["$null"]
 
-    def put(v):
-        if isinstance(v, dict):
+    def put(value):
+        if isinstance(value, dict):
             node = {"NS.keys": [], "NS.objects": []}
             objs.append(node)
             uid = plistlib.UID(len(objs) - 1)
-            for k, o in v.items():
-                node["NS.keys"].append(put(k))
-                node["NS.objects"].append(put(o))
+            for key, item in value.items():
+                node["NS.keys"].append(put(key))
+                node["NS.objects"].append(put(item))
             return uid
-        objs.append(v)
+        objs.append(value)
         return plistlib.UID(len(objs) - 1)
 
     top = put(root)
@@ -52,11 +53,11 @@ def archive(root: dict) -> bytes:
 
 
 def row(text: str | None, balloon: str | None, payload: bytes | None) -> sqlite3.Row:
-    con = sqlite3.connect(":memory:")
-    con.row_factory = sqlite3.Row
-    con.execute("CREATE TABLE m (text TEXT, attributedBody BLOB, balloon_bundle_id TEXT, payload_data BLOB)")
-    con.execute("INSERT INTO m VALUES (?, NULL, ?, ?)", (text, balloon, payload))
-    return con.execute("SELECT * FROM m").fetchone()
+    with closing(sqlite3.connect(":memory:")) as connection:
+        connection.row_factory = sqlite3.Row
+        connection.execute("CREATE TABLE m (text TEXT, attributedBody BLOB, balloon_bundle_id TEXT, payload_data BLOB)")
+        connection.execute("INSERT INTO m VALUES (?, NULL, ?, ?)", (text, balloon, payload))
+        return connection.execute("SELECT * FROM m").fetchone()
 
 
 class AppCards(unittest.TestCase):
@@ -94,6 +95,7 @@ class AppCards(unittest.TestCase):
 
     def test_rows_without_the_columns_still_work(self) -> None:
         con = sqlite3.connect(":memory:")
+        self.addCleanup(con.close)
         con.row_factory = sqlite3.Row
         con.execute("CREATE TABLE m (text TEXT, attributedBody BLOB)")
         con.execute("INSERT INTO m VALUES ('snippet', NULL)")
