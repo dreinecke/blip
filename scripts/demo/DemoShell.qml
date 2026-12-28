@@ -27,6 +27,7 @@ ShellRoot {
     property bool healthy: true
     property string lastError: ""
     property var draftCache: ({})
+    readonly property Outbox outbox: Outbox {}
     // The version, from the same manifest.json the shipped widget reads.
     property string version: ""
     // Clock and date patterns, as BarWidget would supply them (README defaults);

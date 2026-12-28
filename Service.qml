@@ -49,6 +49,7 @@ Item {
   // Invariant: unsent compose text per chat id, shared by the panel and the app window.
   // In memory only: message text never lands on disk.
   property var draftCache: ({})
+  readonly property Outbox outbox: Outbox {}
 
   readonly property bool hasUnread: unread > 0
 

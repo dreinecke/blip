@@ -4,6 +4,7 @@ import { parseUiFontSize, scaleFontPx } from "./ui-font";
 
 // Algorithm: The renderer moved from Panel.qml into BlipView.qml in 1.8.0 (shared with the app window).
 const panel = readFileSync(new URL("./BlipView.qml", import.meta.url), "utf8");
+const outbox = readFileSync(new URL("./Outbox.qml", import.meta.url), "utf8");
 // Invariant: C-006: the always-on machinery (poller, watchers, toasts, codes, IPC, the
 // app window) moved from BarWidget.qml into Service.qml, Omarchy's service
 // singleton, so a hidden bar icon cannot switch the app off. Most invariants
@@ -82,20 +83,20 @@ describe("QML safety invariants", () => {
   });
 
   test("send completion owns immutable chat and draft context", () => {
-    expect(panel).toContain("var completedChat = job.chat");
-    expect(panel).toContain("var completedStamp = job.stamp");
+    expect(service).toContain("readonly property Outbox outbox: Outbox {}");
+    expect(outbox).toContain("outbox.completed(sent, reason)");
     // Invariant: the field clears as Enter is pressed; a failure puts the words back
     // only when nothing newer has been typed
-    expect(panel).toContain("if (composeField.text === \"\") composeField.text = completedText");
+    expect(panel).toContain('if (job.owner === root && composeField.text === "") composeField.text = job.text');
   });
 
   test("a send shows its bubble at once and reloads carry the in-flight ledger on stdin", () => {
     expect(panel).toContain("root.bubbles = root.appendPendingBubble(root.bubbles, text, stamp, localId)");
-    expect(panel).toContain("root.pendingSends = root.pendingSends.concat([{ chat: chat, text: text, ts: stamp, localId: localId,");
+    expect(outbox).toContain("pending = pending.concat([{ chat: job.chat, text: job.text, ts: job.stamp,");
     expect(panel).toContain("matchedRows: SendState.priorDeliveries(root.bubbles, text)");
     expect(panel).toContain('"--pending-stdin"');
     expect(panel).toContain("threadProc.startWithInput(JSON.stringify(pending))");
-    expect(panel).toContain("root.failPending(completedChat, completedId, reason, completedText, completedStamp)");
+    expect(outbox).toContain("SendState.markSendFailed(outbox.pending, sent.localId, reason,");
     expect(panel).toContain('modelData.pending === true ? "Sending…"');
     // Invariant: the read watermark never takes a pending bubble's local-clock stamp
     expect(panel).toContain("if (list[k].pending === true) continue");
@@ -103,7 +104,7 @@ describe("QML safety invariants", () => {
 
   test("message text leaves this machine on stdin, never in argv (audit #4)", () => {
     expect(panel).toContain('"--text-stdin"');
-    expect(panel).toContain("sendProc.startWithInput(job.text)");
+    expect(outbox).toContain("sender.startWithInput(job.text)");
     expect(panel).not.toContain('["--yes", "--", text]');
   });
 
@@ -125,7 +126,7 @@ describe("QML safety invariants", () => {
   });
 
   test("a link you SEND opens the sheet too, and the app button asks the host", () => {
-    expect(panel).toContain("var sentUrls = root.allUrls(completedText)");   // every link of the message
+    expect(panel).toContain("var sentUrls = root.allUrls(job.text)");
     expect(panel).toContain("root.openShare(sentUrls, true)");
     expect(panel).toContain("function openApp()");
     expect(panel).toContain('hostWidget.showApp()');
@@ -923,7 +924,7 @@ describe("person-folded conversations in the renderer", () => {
     // Invariant: Bookkeeping keeps the canonical id — pending resolution and reload
     // guards are unchanged by the fold.
     expect(send).toContain("var chat = String(root.active.chat)");
-    expect(send).toContain("pendingSends = root.pendingSends.concat([{ chat: chat,");
+    expect(send).toContain("outbox.enqueue({owner: root, chat: chat,");
   });
 
   test("member ids resolve to the folded row: toasts, goto, and the app window", () => {

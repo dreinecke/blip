@@ -433,16 +433,10 @@ FocusScope {
   property string bubblesJson: ""       // last rendered bubbles, for no-op reload detection
   property bool firstLoad: true         // first load of the open thread pins to bottom
   property string pendingThreadChat: "" // latest chat requested while it runs
-  property int nextSendId: 0
-  property int pendingRevision: 0
+  readonly property var outbox: hostWidget ? hostWidget.outbox : null
+  readonly property var pendingSends: outbox ? outbox.pending : []
+  readonly property int pendingRevision: outbox ? outbox.revision : 0
   property int threadPendingRevision: 0
-  // Invariant: Text sends queue instead of refusing while one is on the wire; each gets
-  // its bubble the instant Enter is pressed (see pendingSends).
-  property var sendQueue: []
-  // Invariant: Sends the Mac has not written a row for yet, {chat, text, ts}. Every
-  // thread reload carries them to thread.ts (--pending-stdin, never argv),
-  // which keeps their bubbles until the real row lands. Memory only.
-  property var pendingSends: []
   property int reloadTries: 0            // post-send reloads still waiting for the row
   property string reloadChat: ""
 
@@ -1412,7 +1406,7 @@ FocusScope {
 
   function send() {
     var text = composeField.text
-    if (!root.inThread) return
+    if (!root.inThread || !outbox) return
 
     // Invariant: "/attach <path>" queues a file from anywhere on this machine as the draft.
     var trimmed = text.trim()
@@ -1440,17 +1434,15 @@ FocusScope {
         note = "Files cannot be sent to WhatsApp from here yet — text only"
         return
       }
-      if (sendProc.running || fileSendProc.running) {
+      if (outbox.busy) {
         note = "a message is already sending"
         return
       }
       note = "sending…"
-      fileSendProc.job = {chat: String(root.active.chat), attachment: attachmentRevision, caption: textRevision}
-      // Invariant: send-file.ts owns target resolution (group guid or DM handle).
-      // Invariant: caption on stdin — never in this process's argv (audit #4, war room #1/#13)
-      fileSendProc.command = ["bun", root.sendFileScript, fileTarget, draftPath, "--caption-stdin"]
+      var command = ["bun", root.sendFileScript, fileTarget, draftPath, "--caption-stdin"]
         .concat(/^(SMS|RCS)$/i.test(String(root.active.service || "")) ? ["--service", String(root.active.service).toUpperCase()] : [])
-      fileSendProc.startWithInput(trimmed !== "" ? text : "")
+      outbox.enqueue({owner: root, file: true, chat: String(root.active.chat), command: command,
+                      text: trimmed !== "" ? text : "", attachment: attachmentRevision, caption: textRevision})
       return
     }
 
@@ -1471,17 +1463,14 @@ FocusScope {
     // --service at all.
     var svc = String(root.active.service || "")
     if (!root.activeIsGroup && !SourceId.isWhatsAppChat(sendTarget) && /^(SMS|RCS)$/i.test(svc)) target = target.concat(["--service", svc.toUpperCase()])
-    var localId = String(++root.nextSendId)
-    root.pendingRevision++
-    root.pendingSends = root.pendingSends.concat([{ chat: chat, text: text, ts: stamp, localId: localId,
-                                                  matchedRows: SendState.priorDeliveries(root.bubbles, text) }])
+    var command = root.bridgeArgv(sendTarget, "send").concat(target, ["--yes", "--text-stdin", "--keep-dashes"])
+    var localId = outbox.enqueue({owner: root, chat: chat, text: text, stamp: stamp, command: command,
+                                  matchedRows: SendState.priorDeliveries(root.bubbles, text)})
+    root.reloadTries = 0
     root.bubbles = root.appendPendingBubble(root.bubbles, text, stamp, localId)
     root.pinToBottom = true
     composeField.text = ""
     note = ""
-    root.sendQueue = root.sendQueue.concat([{ chat: chat, text: text, stamp: stamp, localId: localId,
-                                             bridge: sendTarget, target: target }])
-    pumpSend()
   }
 
   /** Local wall clock as a chat.db-style stamp; the pending bubble's ts. */
@@ -1506,29 +1495,39 @@ FocusScope {
     return out
   }
 
-  function failPending(chat, localId, reason, text, stamp) {
-    root.pendingRevision++
-    root.pendingSends = SendState.markSendFailed(root.pendingSends, localId, reason,
-      {chat: chat, localId: localId, text: text, ts: stamp})
-    if (root.inThread && String(root.active.chat) === chat) {
-      if (!root.bubbles.some(function(b) { return b.localId === localId }))
-        root.bubbles = root.appendPendingBubble(root.bubbles, text, stamp, localId)
-      root.bubbles = SendState.markSendFailed(root.bubbles, localId, reason)
-    }
+  function showSendFailure(job, reason) {
+    if (!bubbles.some(b => b.localId === job.localId))
+      bubbles = appendPendingBubble(bubbles, job.text, job.stamp, job.localId)
+    bubbles = SendState.markSendFailed(bubbles, job.localId, reason)
+    if (job.owner === root && composeField.text === "") composeField.text = job.text
   }
 
-  /** Start the next queued text send when the wire is free. */
-  function pumpSend() {
-    if (sendProc.running || root.sendQueue.length === 0) return
-    var job = root.sendQueue[0]
-    root.sendQueue = root.sendQueue.slice(1)
-    sendProc.job = job
-    sendProc.lastErr = ""
-    root.reloadTries = 0
-    // Invariant: Body on STDIN (--text-stdin), never argv: argv is readable by every
-    // process on this machine and travels through ssh into the Mac's ps.
-    sendProc.command = root.bridgeArgv(job.bridge, "send").concat(job.target).concat(["--yes", "--text-stdin", "--keep-dashes"])
-    sendProc.startWithInput(job.text)
+  function finishFileSend(job) {
+    if (note === "sending…") note = ""
+    if (attachmentRevision !== job.attachment) return
+    clearDraft()
+    if (textRevision === job.caption) composeField.text = ""
+  }
+
+  Connections {
+    target: root.outbox
+    function onCompleted(job, error) {
+      if (!root.inThread || String(root.active.chat) !== job.chat) return
+      if (error) {
+        if (!job.file) root.showSendFailure(job, error)
+        root.note = error
+        return
+      }
+      if (job.owner === root) {
+        if (job.file) root.finishFileSend(job)
+        else {
+          var sentUrls = root.allUrls(job.text)
+          if (root.surfaceOpen && sentUrls.length) root.openShare(sentUrls, true)
+        }
+      }
+      root.reloadChat = job.chat
+      reloadTimer.restart()
+    }
   }
 
   property string copyFeedback: ""
@@ -1612,7 +1611,7 @@ FocusScope {
             // ordinary reload (the bubble stays up either way).
             if (Array.isArray(d.pending)) {
               var chat = root.threadRunningChat
-              root.pendingSends = root.pendingSends.filter(function(p) { return p.chat !== chat }).concat(d.pending)
+              root.outbox.reconcile(chat, d.pending)
               if (d.pending.some(function(p) { return p.failed !== true }) && root.reloadTries < 8) {
                 root.reloadTries++
                 root.reloadChat = chat
@@ -1658,45 +1657,6 @@ FocusScope {
     }
   }
 
-  InputProcess {
-    id: sendProc
-    property var job: null
-    property string lastErr: ""
-    // Invariant: imsg-send says WHY it refused (too long, not authorized, no SMS chat) on
-    // stderr; "send failed (exit 1)" told the user nothing (war room #24).
-    stderr: StdioCollector { onStreamFinished: sendProc.lastErr = text.trim().split("\n").filter(function(l) { return l.trim() !== "" }).pop() || "" }
-    onJobFinished: function(code, status) {
-      if (!job) return
-      var completedChat = job.chat
-      var completedText = job.text
-      var completedStamp = job.stamp
-      var completedId = job.localId
-      var belongsHere = root.inThread && String(root.active.chat) === completedChat
-      job = null
-      if (code === 0 && status === 0) {
-        // Invariant: A URL you just SHARED opens the sheet too (Fred, 2.3.0): send it,
-        // then offer the QR / LocalSend / copy for the same link.
-        var sentUrls = root.allUrls(completedText)
-        if (belongsHere && sentUrls.length > 0) Qt.callLater(function() { root.openShare(sentUrls, true) })
-        // Invariant: The bubble is already up; reload to swap it for the real row.
-        root.reloadChat = completedChat
-        reloadTimer.restart()
-      } else {
-        // Invariant: Keep the failed bubble; put the words back in the field (unless a
-        // newer draft is there), and the reason is on the status line.
-        var reason = code === -1 ? "Could not start sender" : code === 69 || code === 255 ? "Mac unreachable"
-          : sendProc.lastErr !== "" ? sendProc.lastErr : "Send failed (exit " + code + ")"
-        root.failPending(completedChat, completedId, reason, completedText, completedStamp)
-        if (belongsHere) {
-          if (composeField.text === "") composeField.text = completedText
-          if (code === 69 || code === 255) root.note = "not sent — Mac unreachable"
-          else root.note = reason
-        }
-      }
-      if (belongsHere) composeField.forceActiveFocus()
-      Qt.callLater(root.pumpSend)
-    }
-  }
 
   // Invariant: Attachment fetcher: one job at a time off root.fetchQueue.
   Process {
@@ -1778,44 +1738,6 @@ FocusScope {
     }
   }
 
-  // Invariant: File send via send-file.ts (target resolution + stdin transfer live there).
-  InputProcess {
-    id: fileSendProc
-    property var job: null
-    onJobFinished: {
-      if (job && root.inThread && String(root.active.chat) === job.chat)
-        root.note = "file send failed"
-      job = null
-    }
-    stdout: StdioCollector {
-      onStreamFinished: {
-        var sent = fileSendProc.job
-        if (!sent) return
-        fileSendProc.job = null
-        var belongsHere = root.inThread && String(root.active.chat) === sent.chat
-        var ok = false, err = "file send failed"
-        try {
-          var d = JSON.parse(text.trim())
-          ok = d.ok === true
-          if (!ok) err = d.online === false ? "not sent — Mac unreachable" : String(d.error || err)
-        } catch (e) { /* fall through */ }
-        if (ok) {
-          // Invariant: Only clear the draft this send actually shipped — the user may
-          // have queued a NEWER file while this one was in flight.
-          if (belongsHere && root.note === "sending…") root.note = ""
-          if (belongsHere && root.attachmentRevision === sent.attachment) {
-            root.clearDraft()
-            if (root.textRevision === sent.caption) composeField.text = ""
-          }
-          root.reloadChat = sent.chat
-          reloadTimer.restart()
-        } else if (belongsHere) {
-          root.note = err
-        }
-        if (belongsHere) composeField.forceActiveFocus()
-      }
-    }
-  }
 
 
   InputProcess {

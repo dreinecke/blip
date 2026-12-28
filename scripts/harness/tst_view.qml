@@ -5,6 +5,7 @@ import "blip" as Blip
 Item {
   width: 420
   height: 660
+  Component { id: sharedHost; StubHost {} }
 
   Component {
     id: screen
@@ -28,7 +29,7 @@ Item {
     }
 
     function processFor(script) {
-      var process = Array.from(view.children).find(child =>
+      var process = Array.from(view.children).concat(Array.from(view.hostWidget.outbox.children)).find(child =>
         typeof child.scriptTail === "function" && child.scriptTail() === script)
       verify(process, script)
       process.automatic = false
@@ -46,12 +47,14 @@ Item {
       tryCompare(view, "rendered", true)
       view.composeEditor.text = "new message"
       view.send()
-      var message = processFor("wa.ts")
+      compare(view.outbox.queue.length, 1)
       view.setDraft("/fixture/file")
       view.composeEditor.text = "new message"
       file.finish('{"ok":true}')
       compare(view.draftPath, "/fixture/file")
       compare(view.composeEditor.text, "new message")
+      tryCompare(file, "input", "new message")
+      var message = processFor("wa.ts")
       message.finish("", 69)
       compare(view.pendingSends[0].failed, true)
       compare(view.pendingSends[0].chat, view.active.chat)
@@ -167,7 +170,7 @@ Item {
       tryCompare(view.composeEditor, "text", "first")
       tryCompare(process, "input", "second")
       compare(view.pendingSends[0].failed, true)
-      compare(view.sendQueue.length, 0)
+      compare(view.outbox.queue.length, 0)
     }
 
     function test_loadWithoutExitCanRetry() {
@@ -224,6 +227,52 @@ Item {
       process.outFile = Qt.resolvedUrl("code.ppm").toString().slice(7)
       process.finish("", 0)
       verify(view.shareQr !== "")
+    }
+
+    function test_windowRecreationKeepsQueuedSendsAndFailure() {
+      var host = createTemporaryObject(sharedHost, parent)
+      view.hostWidget = host
+      view.openThread(view.threads[1])
+      tryCompare(view, "rendered", true)
+      view.composeEditor.text = "first"
+      view.send()
+      var message = processFor("wa.ts")
+      view.composeEditor.text = "second"
+      view.send()
+      var old = view
+      old.destroy()
+      view = createTemporaryObject(screen, parent, {hostWidget: host})
+      compare(view.pendingSends.length, 2)
+      tryVerify(function() { return Array.from(parent.children).indexOf(old) < 0 })
+      message.finish("", 0)
+      tryCompare(message, "input", "second")
+      message.finish("", 69)
+      view.openThread(view.threads[1])
+      var load = processFor("thread.ts")
+      var pending = JSON.parse(load.input)
+      compare(pending[1].text, "second")
+      compare(pending[1].failed, true)
+      compare(view.outbox.queue.length, 0)
+    }
+
+    function test_twoSurfacesUseOneSendOrder() {
+      var other = createTemporaryObject(screen, parent, {hostWidget: view.hostWidget})
+      view.openThread(view.threads[0])
+      other.openThread(other.threads[1])
+      tryCompare(view, "rendered", true)
+      tryCompare(other, "rendered", true)
+      view.composeEditor.text = "first"
+      view.send()
+      var message = processFor("wa.ts")
+      other.composeEditor.text = "second"
+      other.send()
+      compare(view.outbox.queue.length, 1)
+      message.finish("", 0)
+      tryCompare(message, "input", "second")
+      compare(message.command[4], other.active.chat)
+      message.finish("", 69)
+      compare(other.composeEditor.text, "second")
+      compare(view.composeEditor.text, "")
     }
 
     function test_searchUpdatesOnEdit() {

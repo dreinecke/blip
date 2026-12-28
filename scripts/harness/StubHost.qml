@@ -1,4 +1,5 @@
 import QtQuick
+import "blip" as Blip
 
 // C-009 — the host surface BlipView reads (the 16 members inventoried from
 // BlipView.qml), with two fixture WhatsApp threads. WhatsApp-shaped chats keep
@@ -20,6 +21,7 @@ QtObject {
   property var uiFontSize: null
   property var uiFontTheme: null
   property var draftCache: ({})
+  readonly property var outbox: Blip.Outbox {}
   property var reads: []
   property var threads: [
     {
