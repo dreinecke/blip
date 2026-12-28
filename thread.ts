@@ -24,6 +24,7 @@ import {
   type Tapback,
 } from "./collector";
 import { bridgeFor } from "./source";
+import { deliveryKeys } from "./send-state";
 import { effectiveAliasMap } from "./person-fold.ts";
 export { dedupeSelfEcho };
 
@@ -414,14 +415,7 @@ export function withPendingSends(bubbles: Bubble[], pending: PendingSend[], toda
     .sort((a, b) => (a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : 0));
   if (live.length === 0) return { bubbles, pending: [] };
   const taken = new Set(live.flatMap(p => p.matchedRows ?? []));
-  const occurrences = new Map<string, number>();
-  const keys = bubbles.map(b => {
-    if (b.messageId) return JSON.stringify([b.chat, b.messageId]);
-    const key = JSON.stringify([b.chat, b.ts, b.from_me]);
-    const ordinal = occurrences.get(key) ?? 0;
-    occurrences.set(key, ordinal + 1);
-    return JSON.stringify([b.chat, b.ts, ordinal]);
-  });
+  const keys = deliveryKeys(bubbles);
   const open: PendingSend[] = [];
   for (const p of live) {
     // Invariant: A rejected attempt is not resolved by an older identical message.

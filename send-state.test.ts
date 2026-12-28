@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { markSendFailed } from "./send-state";
+import { markSendFailed, priorDeliveries } from "./send-state";
 import { pendingBubble, withPendingSends, DEFAULT_FORMATS } from "./thread";
 
 test("failure targets one of two sends in the same second and keeps the original immutable", () => {
@@ -34,6 +34,14 @@ test("the deployed QML module agrees with the TypeScript state reducer", async (
   const items = [{localId: "1"}, {localId: "2"}];
   expect(runtime.markSendFailed(items, "2", "Mac unreachable"))
     .toEqual(markSendFailed(items, "2", "Mac unreachable"));
+  const send = {chat: "+15551234567", text: "repeat", ts: "2026-09-09 12:00:00"};
+  const row = {...pendingBubble(undefined, send, "2026-09-09").bubble, chat: send.chat, pending: false};
+  const matchedRows = runtime.priorDeliveries([row], send.text);
+  expect(matchedRows).toEqual(priorDeliveries([row], send.text));
+  const now = Date.parse("2026-09-09T12:00:01");
+  const first = withPendingSends([row], [{...send, matchedRows}], "2026-09-09", DEFAULT_FORMATS, now);
+  expect(first.pending).toHaveLength(1);
+  expect(withPendingSends([row, row], first.pending, "2026-09-09", DEFAULT_FORMATS, now).pending).toEqual([]);
 });
 
 

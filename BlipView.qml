@@ -293,16 +293,12 @@ FocusScope {
     shareIndex = (shareIndex + d + n) % n
     showShareUrl(shareUrls[shareIndex])
   }
-  /** The QR for `u`. The box keeps the previous code until this one is
-   *  written, so stepping swaps the image instead of re-flowing the card. */
   function showShareUrl(u) {
     shareUrl = u
-    // Invariant: A sheet opened over a still-rendering one: the old job's exit would have
-    // published ITS result under the new outFile (Astra A#8). Kill it; the
-    // non-zero exit keeps its result out. Stepping between links re-runs this,
-    // so it matters more here than it did for one link.
-    if (qrProc.running) qrProc.running = false
-    var out = shareDir + "/qr-" + Date.now() + ".png"
+    shareQr = ""
+    if (qrProc.running) return
+    qrProc.url = u
+    var out = shareDir + "/qr-" + Date.now() + "-" + (++qrProc.sequence) + ".png"
     qrProc.outFile = out
     qrProc.command = ["sh", "-c", 'mkdir -p "$1" && chmod 700 "$1" && umask 077 && exec qrencode -o "$2" -s 6 -m 2 -l M', "blip", shareDir, out]
     qrProc.startWithInput(u)
@@ -373,7 +369,14 @@ FocusScope {
   InputProcess {
     id: qrProc
     property string outFile: ""
-    onExited: function(code) { if (code === 0 && root.shareUrl !== "") root.shareQr = "file://" + outFile }
+    property string url: ""
+    property int sequence: 0
+    onJobFinished: function(code) {
+      if (root.shareUrl === "") return
+      if (url !== root.shareUrl) {
+        Qt.callLater(function() { if (root.shareUrl !== "" && !qrProc.running) root.showShareUrl(root.shareUrl) })
+      } else if (code === 0) root.shareQr = "file://" + outFile
+    }
   }
   InputProcess { id: sendShareProc }
 
@@ -1470,7 +1473,8 @@ FocusScope {
     if (!root.activeIsGroup && !SourceId.isWhatsAppChat(sendTarget) && /^(SMS|RCS)$/i.test(svc)) target = target.concat(["--service", svc.toUpperCase()])
     var localId = String(++root.nextSendId)
     root.pendingRevision++
-    root.pendingSends = root.pendingSends.concat([{ chat: chat, text: text, ts: stamp, localId: localId }])
+    root.pendingSends = root.pendingSends.concat([{ chat: chat, text: text, ts: stamp, localId: localId,
+                                                  matchedRows: SendState.priorDeliveries(root.bubbles, text) }])
     root.bubbles = root.appendPendingBubble(root.bubbles, text, stamp, localId)
     root.pinToBottom = true
     composeField.text = ""
@@ -1644,7 +1648,7 @@ FocusScope {
         }
       }
     }
-    onExited: function(code, status) {
+    onJobFinished: function(code, status) {
       var completedChat = root.threadRunningChat
       var belongsHere = root.inThread && String(root.active.chat) === completedChat
       root.threadRunningChat = ""
@@ -1661,7 +1665,7 @@ FocusScope {
     // Invariant: imsg-send says WHY it refused (too long, not authorized, no SMS chat) on
     // stderr; "send failed (exit 1)" told the user nothing (war room #24).
     stderr: StdioCollector { onStreamFinished: sendProc.lastErr = text.trim().split("\n").filter(function(l) { return l.trim() !== "" }).pop() || "" }
-    onExited: function(code, status) {
+    onJobFinished: function(code, status) {
       if (!job) return
       var completedChat = job.chat
       var completedText = job.text
@@ -1669,7 +1673,7 @@ FocusScope {
       var completedId = job.localId
       var belongsHere = root.inThread && String(root.active.chat) === completedChat
       job = null
-      if (code === 0) {
+      if (code === 0 && status === 0) {
         // Invariant: A URL you just SHARED opens the sheet too (Fred, 2.3.0): send it,
         // then offer the QR / LocalSend / copy for the same link.
         var sentUrls = root.allUrls(completedText)
@@ -1680,13 +1684,13 @@ FocusScope {
       } else {
         // Invariant: Keep the failed bubble; put the words back in the field (unless a
         // newer draft is there), and the reason is on the status line.
-        var reason = code === 69 || code === 255 ? "Mac unreachable"
+        var reason = code === -1 ? "Could not start sender" : code === 69 || code === 255 ? "Mac unreachable"
           : sendProc.lastErr !== "" ? sendProc.lastErr : "Send failed (exit " + code + ")"
         root.failPending(completedChat, completedId, reason, completedText, completedStamp)
         if (belongsHere) {
           if (composeField.text === "") composeField.text = completedText
           if (code === 69 || code === 255) root.note = "not sent — Mac unreachable"
-          else root.note = (sendProc.lastErr !== "" ? "send failed: " + sendProc.lastErr : "send failed (exit " + code + ")")
+          else root.note = reason
         }
       }
       if (belongsHere) composeField.forceActiveFocus()
@@ -1778,6 +1782,11 @@ FocusScope {
   InputProcess {
     id: fileSendProc
     property var job: null
+    onJobFinished: {
+      if (job && root.inThread && String(root.active.chat) === job.chat)
+        root.note = "file send failed"
+      job = null
+    }
     stdout: StdioCollector {
       onStreamFinished: {
         var sent = fileSendProc.job

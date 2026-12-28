@@ -155,6 +155,77 @@ Item {
       compare(view.newResults, [])
     }
 
+    function test_sendWithoutExitRecoversTextAndDrainsQueue() {
+      view.openThread(view.threads[0])
+      tryCompare(view, "rendered", true)
+      view.composeEditor.text = "first"
+      view.send()
+      var process = processFor("wa.ts")
+      view.composeEditor.text = "second"
+      view.send()
+      process.running = false
+      tryCompare(view.composeEditor, "text", "first")
+      tryCompare(process, "input", "second")
+      compare(view.pendingSends[0].failed, true)
+      compare(view.sendQueue.length, 0)
+    }
+
+    function test_loadWithoutExitCanRetry() {
+      view.openThread(view.threads[0])
+      var process = processFor("thread.ts")
+      process.running = false
+      tryCompare(view, "loading", false)
+      verify(!view.rendered)
+      verify(view.note.length > 0)
+      view.pushReload()
+      verify(process.running)
+      process.finish(process.reply)
+      verify(view.rendered)
+    }
+
+    function test_duplicateSendIgnoresExistingMessage() {
+      view.openThread(view.threads[0])
+      tryCompare(view, "rendered", true)
+      var previous = view.bubbles[1]
+      previous.messageId = "delivered"
+      view.composeEditor.text = previous.text
+      view.send()
+      compare(view.pendingSends[0].matchedRows, [JSON.stringify([previous.chat, "delivered"])])
+    }
+
+    function test_fileWithoutExitLeavesDraftAndReportsFailure() {
+      view.openThread({chat: "+15551234567"})
+      tryCompare(view, "rendered", true)
+      view.setDraft("/fixture/file")
+      view.composeEditor.text = "caption"
+      view.send()
+      var process = processFor("send-file.ts")
+      process.running = false
+      tryVerify(function() { return view.note !== "sending…" && view.note.length > 0 })
+      compare(view.draftPath, "/fixture/file")
+      compare(view.composeEditor.text, "caption")
+    }
+
+    function test_shareStepHidesWrongCodeAndIgnoresStaleExit() {
+      view.openShare(["https://example.com/a", "https://example.com/b"], false)
+      var process = Array.from(view.children).find(child => child.outFile !== undefined)
+      verify(process)
+      process.automatic = false
+      process.outFile = Qt.resolvedUrl("code.ppm").toString().slice(7)
+      process.finish("", 0)
+      verify(view.shareQr !== "")
+      view.shareStep(1)
+      compare(view.shareQr, "")
+      view.shareStep(1)
+      process.finish("", 0)
+      compare(view.shareQr, "")
+      tryCompare(process, "running", true)
+      compare(process.input, view.shareUrl)
+      process.outFile = Qt.resolvedUrl("code.ppm").toString().slice(7)
+      process.finish("", 0)
+      verify(view.shareQr !== "")
+    }
+
     function test_searchUpdatesOnEdit() {
       view.startSearch()
       tryCompare(view, "editorActive", true)

@@ -14,6 +14,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="blip-view-") as directory:
         root = Path(directory) / "view"
         build(root)
+        (root / "code.ppm").write_text("P3\n1 1\n255\n0 0 0\n")
         for test in HARNESS.glob("tst_*.qml"):
             shutil.copy(test, root)
         env = dict(LANG="C.UTF-8", HOME=str(root / "home"), XDG_RUNTIME_DIR=directory,

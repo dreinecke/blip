@@ -91,7 +91,8 @@ describe("QML safety invariants", () => {
 
   test("a send shows its bubble at once and reloads carry the in-flight ledger on stdin", () => {
     expect(panel).toContain("root.bubbles = root.appendPendingBubble(root.bubbles, text, stamp, localId)");
-    expect(panel).toContain("root.pendingSends = root.pendingSends.concat([{ chat: chat, text: text, ts: stamp, localId: localId }])");
+    expect(panel).toContain("root.pendingSends = root.pendingSends.concat([{ chat: chat, text: text, ts: stamp, localId: localId,");
+    expect(panel).toContain("matchedRows: SendState.priorDeliveries(root.bubbles, text)");
     expect(panel).toContain('"--pending-stdin"');
     expect(panel).toContain("threadProc.startWithInput(JSON.stringify(pending))");
     expect(panel).toContain("root.failPending(completedChat, completedId, reason, completedText, completedStamp)");
@@ -851,7 +852,7 @@ test("the share sheet steps through a message's links", () => {
   // Invariant: The QR box keeps its place while a code is being made, so stepping links
   // swaps the image instead of collapsing and re-growing the card.
   expect(sheet).toContain('visible: root.shareQr !== "" || qrProc.running');
-  expect(qmlFunction("showShareUrl")).not.toContain('shareQr = ""');
+  expect(qmlFunction("showShareUrl")).toContain('shareQr = ""');
 });
 
 
