@@ -90,9 +90,9 @@ Item {
       file.finish('{"ok":false,"error":"no such file"}')
       tryCompare(results, "length", 2)
       compare(results[1], "no such file")
-      compare(view.draftPath, "/fixture/file")
+      compare(view.failedFiles[0].reason, "no such file")
+      compare(view.composeEditor.text, "words")
 
-      view.clearDraft()
       view.send()
       view.composeEditor.text = "more words"
       view.send()
@@ -188,36 +188,120 @@ Item {
       compare(view.composeEditor.text, "")
     }
 
-    function test_failedFileGivesItsCaptionBackAfterTheWindowCloses() {
+    function itemWithText(item, text) {
+      if (item.text === text && item.visible) return item
+      for (var child of Array.from(item.children || [])) {
+        var found = itemWithText(child, text)
+        if (found) return found
+      }
+      return null
+    }
+
+    function pressEnter() {
+      view.composeEditor.forceActiveFocus()
+      keyClick(Qt.Key_Return)
+    }
+
+    readonly property var visitsWhileAFileFails: [
+      {tag: "conversation open"},
+      {tag: "back before it fails", leaves: true, returns: true},
+      {tag: "another conversation open", leaves: true},
+      {tag: "window closed", closes: true}
+    ]
+
+    function failFileDuring(visit) {
       var host = createTemporaryObject(sharedHost, parent)
       view.hostWidget = host
       var file = sendFileWithCaption()
-      view.destroy()
-      tryCompare(host.outbox, "busy", true)
+      if (visit.leaves) view.openThread(view.threads[1])
+      if (visit.returns) view.openThread(fileChat)
+      if (visit.closes) view.destroy()
       file.finish('{"ok":false,"error":"refused"}')
-      view = createTemporaryObject(screen, parent, {hostWidget: host})
-      view.openThread(fileChat)
-      compare(view.composeEditor.text, "caption")
+      tryCompare(host.outbox, "busy", false)
+      if (visit.closes) view = createTemporaryObject(screen, parent, {hostWidget: host})
+      if (!view.inThread || view.active.chat !== fileChat.chat) view.openThread(fileChat)
+      tryCompare(view, "rendered", true)
+      return file
     }
 
-    function test_failedFileGivesItsCaptionBackToTheOpenConversation() {
-      var file = sendFileWithCaption()
-      view.openThread(view.threads[1])
-      view.openThread(fileChat)
-      file.finish('{"ok":false,"error":"refused"}')
-      compare(view.composeEditor.text, "caption")
-      compare(view.note, "refused")
+    function test_enterAfterAFailedFileNeverSendsItsCaptionAlone_data() { return visitsWhileAFileFails }
+    function test_enterAfterAFailedFileNeverSendsItsCaptionAlone(visit) {
+      var file = failFileDuring(visit)
+      pressEnter()
+      tryCompare(file, "input", "caption")
+      compare(file.command.slice(1, 4).map(part => part.split("/").pop()), ["send-file.ts", "+15551234567", "file"])
+      compare(view.pendingSends, [])
     }
 
-    function test_failedFileKeepsTheNewerDraft() {
-      var file = sendFileWithCaption()
+    function test_failedFileStaysWithItsConversation_data() { return visitsWhileAFileFails }
+    function test_failedFileStaysWithItsConversation(visit) {
+      var file = failFileDuring(visit)
       view.openThread(view.threads[1])
+      compare(view.failedFiles, [])
+      verify(!itemWithText(view, "⚠ Not Delivered · refused"))
       view.openThread(fileChat)
+      compare(view.failedFiles.length, 1)
+      tryVerify(function() { return itemWithText(view, "📎 file · caption") })
+      verify(itemWithText(view, "⚠ Not Delivered · refused"))
+      compare(view.composeEditor.text, "")
+
+      pressEnter()
+      compare(view.failedFiles, [])
+      file.finish('{"ok":false,"error":"refused again"}')
+      tryCompare(view.failedFiles, "length", 1)
+      compare(view.failedFiles[0].reason, "refused again")
+      pressEnter()
+      file.finish('{"ok":true}')
+      tryCompare(view.outbox, "busy", false)
+      compare(view.failedFiles, [])
+      pressEnter()
+      compare(view.outbox.busy, false)
+    }
+
+    function test_failedFileWaitsBesideNewerWork() {
+      var file = sendFileWithCaption()
       view.composeEditor.text = "newer"
-      view.openThread(view.threads[1])
+      view.setDraft("/fixture/other")
       file.finish('{"ok":false,"error":"refused"}')
-      view.openThread(fileChat)
       compare(view.composeEditor.text, "newer")
+      compare(view.draftPath, "/fixture/other")
+      tryCompare(view.outbox, "busy", false)
+      view.send()
+      tryCompare(file, "input", "newer")
+      compare(file.command[3], "/fixture/other")
+      file.finish('{"ok":false,"error":"refused"}')
+      compare(view.failedFiles.map(failed => failed.text), ["caption", "newer"])
+    }
+
+    function test_failedFileCanBeSentAgainOrRemovedWithTheMouse() {
+      var file = sendFileWithCaption()
+      file.finish('{"ok":false,"error":"refused"}')
+      tryVerify(function() { return itemWithText(view, "Send again") })
+      waitForRendering(view)
+      view.composeEditor.text = "unrelated"
+      view.hostWidget.online = false
+      mouseClick(itemWithText(view, "Send again"))
+      compare(view.failedFiles.length, 1)
+      verify(view.note.length > 0)
+      view.hostWidget.online = true
+      mouseClick(itemWithText(view, "Send again"))
+      tryCompare(file, "input", "caption")
+      compare(view.composeEditor.text, "unrelated")
+      file.finish('{"ok":false,"error":"refused"}')
+      tryVerify(function() { return itemWithText(view, "Remove") })
+      waitForRendering(view)
+      mouseClick(itemWithText(view, "Remove"))
+      compare(view.failedFiles, [])
+      view.openThread(view.threads[1])
+      view.openThread(fileChat)
+      compare(view.failedFiles, [])
+      compare(view.composeEditor.text, "unrelated")
+    }
+
+    function test_pasteKeepsThePictureOfAFailedSend() {
+      sendFileWithCaption().finish('{"ok":false,"error":"refused"}')
+      view.startPaste()
+      compare(processFor("paste.ts").command.slice(2), ["/fixture/file"])
     }
 
     function test_enterTakesTheFileAndItsCaptionOutOfTheComposer() {
@@ -426,7 +510,7 @@ Item {
       compare(view.pendingSends[0].matchedRows, [JSON.stringify([previous.chat, "delivered"])])
     }
 
-    function test_fileWithoutExitLeavesDraftAndReportsFailure() {
+    function test_fileWithoutExitStaysAndSaysWhy() {
       view.openThread({chat: "+15551234567"})
       tryCompare(view, "rendered", true)
       view.setDraft("/fixture/file")
@@ -434,9 +518,10 @@ Item {
       view.send()
       var process = processFor("send-file.ts")
       process.running = false
-      tryVerify(function() { return view.note !== "sending…" && view.note.length > 0 })
-      compare(view.draftPath, "/fixture/file")
-      compare(view.composeEditor.text, "caption")
+      tryCompare(view, "note", "")
+      compare(view.failedFiles.length, 1)
+      compare(view.failedFiles[0].text, "caption")
+      verify(view.failedFiles[0].reason.length > 0)
     }
 
     function test_shareStepHidesWrongCodeAndIgnoresStaleExit() {

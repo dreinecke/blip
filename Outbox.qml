@@ -5,19 +5,18 @@ import "SendState.mjs" as SendState
 Item {
   id: outbox
   visible: false
-  required property var drafts
   property var queue: []
   property var pending: []
+  // Invariant: A file that did not go out waits here, outside any window, until the person sends it again or removes it.
+  property var failedFiles: []
   property int revision: 0
   property int nextId: 0
   readonly property bool busy: sender.job !== null || queue.length > 0
   signal completed(var job, string error)
 
   function enqueue(job) {
-    // Invariant: The caption of a file on its way is no draft. Only a failure makes it one again.
-    if (job.file) delete drafts[job.chat]
-    else {
-      job.localId = String(++nextId)
+    job.localId = String(++nextId)
+    if (!job.file) {
       pending = pending.concat([{ chat: job.chat, text: job.text, ts: job.stamp,
                                   localId: job.localId, matchedRows: job.matchedRows }])
       revision++
@@ -25,6 +24,15 @@ Item {
     queue = queue.concat([job])
     pump()
     return job.localId
+  }
+
+  function removeFailedFile(file) {
+    failedFiles = failedFiles.filter(failed => failed.localId !== file.localId)
+  }
+
+  function sendFileAgain(file) {
+    removeFailedFile(file)
+    enqueue({file: true, chat: file.chat, command: file.command, text: file.text, path: file.path})
   }
 
   function reconcile(chat, remaining) {
@@ -81,7 +89,8 @@ Item {
           {chat: sent.chat, localId: sent.localId, text: sent.text, ts: sent.stamp})
         outbox.revision++
       }
-      if (reason && sent.file && !drafts[sent.chat]) drafts[sent.chat] = sent.text
+      if (reason && sent.file)
+        outbox.failedFiles = outbox.failedFiles.concat([Object.assign({reason: reason}, sent)])
       outbox.completed(sent, reason)
       Qt.callLater(outbox.pump)
     }

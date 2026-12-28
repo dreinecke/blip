@@ -15,7 +15,7 @@ QtObject {
   property var uiFontSize: null
   property var uiFontTheme: null
   property var draftCache: ({})
-  readonly property var outbox: Blip.Outbox { drafts: host.draftCache }
+  readonly property var outbox: Blip.Outbox {}
   property var reads: []
   property int refreshCount: 0
   property int markAllCount: 0

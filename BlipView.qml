@@ -435,6 +435,8 @@ FocusScope {
   property string pendingThreadChat: "" // latest chat requested while it runs
   readonly property var outbox: hostWidget ? hostWidget.outbox : null
   readonly property var pendingSends: outbox ? outbox.pending : []
+  readonly property var failedFiles: inThread && outbox
+    ? outbox.failedFiles.filter(file => file.chat === String(active.chat)) : []
   readonly property int pendingRevision: outbox ? outbox.revision : 0
   property int threadPendingRevision: 0
   property int reloadTries: 0            // post-send reloads still waiting for the row
@@ -1017,13 +1019,18 @@ FocusScope {
   function showAttachment(path) {
     attachmentRevision++
     draftPath = path
-    draftLabel = path === "" ? "" : path.split("/").pop() || "file"
+    draftLabel = path === "" ? "" : fileLabel(path)
+  }
+
+  function fileLabel(path) {
+    var name = path.split("/").pop() || "file"
+    return name.length > 40 ? name.slice(0, 37) + "…" : name
   }
 
   function startPaste() {
     if (pasteProc.running || !inThread) return
     pasteProc.revision = attachmentRevision
-    pasteProc.command = ["bun", root.pasteScript]
+    pasteProc.command = ["bun", root.pasteScript].concat(outbox ? outbox.failedFiles.map(file => file.path) : [])
     pasteProc.running = true
   }
 
@@ -1400,7 +1407,10 @@ FocusScope {
       return
     }
 
-    if (draftPath === "" && trimmed === "") return
+    if (draftPath === "" && trimmed === "") {
+      if (failedFiles.length > 0) sendFileAgain(failedFiles[0])
+      return
+    }
     if (!online) {
       note = "not sent — bridge offline"
       return
@@ -1426,7 +1436,7 @@ FocusScope {
       note = "sending…"
       var command = ["bun", root.sendFileScript, fileTarget, draftPath, "--caption-stdin"]
         .concat(/^(SMS|RCS)$/i.test(String(root.active.service || "")) ? ["--service", String(root.active.service).toUpperCase()] : [])
-      outbox.enqueue({owner: root, file: true, chat: String(root.active.chat), command: command,
+      outbox.enqueue({file: true, chat: String(root.active.chat), command: command,
                       text: trimmed !== "" ? text : "", path: draftPath})
       clearDraft()
       composeField.text = ""
@@ -1489,28 +1499,29 @@ FocusScope {
     if (job.owner === root && composeField.text === "") composeField.text = job.text
   }
 
-  function restoreFile(job) {
-    if (draftPath === "") showAttachment(job.path)
-    if (composeField.text === "") composeField.text = job.text
+  function sendFileAgain(file) {
+    if (!online) {
+      note = "not sent — bridge offline"
+      return
+    }
+    note = "sending…"
+    outbox.sendFileAgain(file)
   }
 
   Connections {
     target: root.outbox
     function onCompleted(job, error) {
       if (!root.inThread || String(root.active.chat) !== job.chat) return
+      if (job.file && root.note === "sending…") root.note = ""
       if (error) {
-        if (!job.file) root.showSendFailure(job, error)
-        else root.restoreFile(job)
+        if (job.file) return
+        root.showSendFailure(job, error)
         root.note = error
         return
       }
-      if (job.owner === root) {
-        if (job.file) {
-          if (root.note === "sending…") root.note = ""
-        } else {
-          var sentUrls = root.allUrls(job.text)
-          if (root.surfaceOpen && sentUrls.length) root.openShare(sentUrls, true)
-        }
+      if (!job.file && job.owner === root) {
+        var sentUrls = root.allUrls(job.text)
+        if (root.surfaceOpen && sentUrls.length) root.openShare(sentUrls, true)
       }
       root.reloadChat = job.chat
       reloadTimer.restart()
@@ -3487,6 +3498,61 @@ FocusScope {
           foreground: root.foreground
         }
 
+        Repeater {
+          model: root.failedFiles
+          delegate: ColumnLayout {
+            id: failedFile
+            required property var modelData
+            Layout.fillWidth: true
+            Layout.leftMargin: root.sideGutter
+            Layout.rightMargin: root.sideGutter
+            spacing: Style.space(4)
+            Text {
+              Layout.fillWidth: true
+              text: "📎 " + root.fileLabel(failedFile.modelData.path)
+                + (failedFile.modelData.text !== "" ? " · " + failedFile.modelData.text : "")
+              textFormat: Text.PlainText
+              wrapMode: Text.Wrap
+              maximumLineCount: 3
+              elide: Text.ElideRight
+              color: root.foreground
+              font.family: root.fontFamily
+              font.pixelSize: root.fontBodySmall
+            }
+            Text {
+              Layout.fillWidth: true
+              text: "⚠ Not Delivered · " + failedFile.modelData.reason
+              textFormat: Text.PlainText
+              wrapMode: Text.Wrap
+              color: root.urgent
+              font.bold: true
+              font.family: root.fontFamily
+              font.pixelSize: root.fontCaption
+            }
+            RowLayout {
+              spacing: Style.space(6)
+              ContactButton {
+                text: "Send again"
+                focusPolicy: Qt.NoFocus
+                foreground: root.foreground
+                accent: root.accent
+                fontFamily: root.fontFamily
+                fontSize: root.fontCaption
+                onClicked: root.sendFileAgain(failedFile.modelData)
+              }
+              ContactButton {
+                text: "Remove"
+                focusPolicy: Qt.NoFocus
+                foreground: root.foreground
+                accent: root.accent
+                fontFamily: root.fontFamily
+                fontSize: root.fontCaption
+                onClicked: root.outbox.removeFailedFile(failedFile.modelData)
+              }
+            }
+          }
+        }
+
         RowLayout {
           Layout.fillWidth: true
           Layout.leftMargin: root.sideGutter
@@ -3502,9 +3568,7 @@ FocusScope {
             Text {
               id: draftText
               anchors.centerIn: parent
-              text: "📎 " + (root.draftLabel.length > 40
-                              ? root.draftLabel.slice(0, 37) + "…"
-                              : root.draftLabel) + "   ✕"
+              text: "📎 " + root.draftLabel + "   ✕"
               textFormat: Text.PlainText
               color: root.mineText
               font.family: root.fontFamily
@@ -3604,6 +3668,8 @@ FocusScope {
                 readOnly: !root.online || !root.isSendable(root.active)
                 placeholderText: root.draftPath !== ""
                   ? "caption (optional) — Enter sends the file"
+                  : root.failedFiles.length > 0
+                  ? "Enter sends " + root.fileLabel(root.failedFiles[0].path) + " again"
                   : root.isSendable(root.active) ? "iMessage" : "Read-only — group id unknown"
                 color: root.foreground
                 placeholderTextColor: root.dim
@@ -3679,7 +3745,7 @@ FocusScope {
 
           Rectangle {
             Layout.alignment: Qt.AlignBottom
-            readonly property bool armed: composeField.text.trim() !== "" || root.draftPath !== ""
+            readonly property bool armed: composeField.text.trim() !== "" || root.draftPath !== "" || root.failedFiles.length > 0
             width: Style.space(28); height: width; radius: width / 2
             color: armed ? root.mineFill : Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.15)
             Text {
