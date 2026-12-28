@@ -20,6 +20,7 @@ QtObject {
   property var uiFontSize: null
   property var uiFontTheme: null
   property var draftCache: ({})
+  property var reads: []
   property var threads: [
     {
       chat: "+15550100001@c.us", guid: "FIXTURE-GUID-1", handle: "+15550100001@c.us",
@@ -39,6 +40,7 @@ QtObject {
   function showApp() { console.error("STUB host showApp") }
   function markAllRead() { console.error("STUB host markAllRead") }
   function markThreadRead(chat, seen) {
+    reads = reads.concat([{chat: chat, seen: seen}])
     console.error("STUB host markThreadRead chat=" + chat + " seen=" + seen)
   }
 }

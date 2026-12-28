@@ -8,21 +8,29 @@ Process {
   signal changed()
 
   running: true
-  onStarted: liveness.restart()
+  onStarted: {
+    retry.stop()
+    liveness.restart()
+  }
   stdout: SplitParser {
     onRead: function(line) {
       var message = String(line).trim()
       watcher.liveness.restart()
       if (message === "hb") return
       if (message === "ready") {
+        var reconnecting = watcher.failures > 0
         watcher.alive = true
         watcher.failures = 0
+        if (reconnecting) watcher.changed()
         return
       }
       watcher.changed()
     }
   }
-  onExited: {
+  onRunningChanged: if (!running) Qt.callLater(scheduleRetry)
+  onExited: scheduleRetry()
+  function scheduleRetry() {
+    if (retry.running) return
     alive = false
     liveness.stop()
     failures = Math.min(failures + 1, 5)

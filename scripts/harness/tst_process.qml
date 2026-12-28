@@ -21,6 +21,26 @@ TestCase {
     compare(process.stdinEnabled, false)
   }
 
+  function test_watchRestartCatchesChangesMissedWhileOffline() {
+    var watcher = instance("BridgeWatcher")
+    var changes = 0
+    watcher.changed.connect(function() { changes++ })
+    watcher.stdout.read("ready")
+    watcher.running = false
+    watcher.exited(69, 0)
+    watcher.running = true
+    watcher.stdout.read("ready")
+    watcher.stdout.read("ready")
+    compare(changes, 1)
+  }
+
+  function test_watchStartFailureWithoutExitCanRetry() {
+    var watcher = instance("BridgeWatcher")
+    watcher.running = false
+    tryCompare(watcher.retry, "running", true)
+    compare(watcher.failures, 1)
+  }
+
   function test_watchersRespondIndependently() {
     var first = instance("BridgeWatcher")
     var second = instance("BridgeWatcher")

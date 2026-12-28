@@ -82,8 +82,8 @@ describe("QML safety invariants", () => {
   });
 
   test("send completion owns immutable chat and draft context", () => {
-    expect(panel).toContain("var completedChat = root.sendChat");
-    expect(panel).toContain("var completedStamp = root.sendStamp");
+    expect(panel).toContain("var completedChat = job.chat");
+    expect(panel).toContain("var completedStamp = job.stamp");
     // Invariant: the field clears as Enter is pressed; a failure puts the words back
     // only when nothing newer has been typed
     expect(panel).toContain("if (composeField.text === \"\") composeField.text = completedText");
@@ -501,7 +501,8 @@ describe("QML safety invariants", () => {
     expect(panel.split("root.markRead(root.threadRunningChat, seen)").length - 1).toBe(2);
     expect(panel).not.toContain("root.hostWidget.markThreadRead(");
     expect(panel).toContain("onActiveFocusChanged: if (activeFocus) root.commitPeek()");
-    expect(qmlFunction("commitPeek")).toContain("if (!loading) markRead(String(active.chat), seenTs)");
+    expect(qmlFunction("commitPeek")).toContain("if (inThread) markRead(String(active.chat), seenTs)");
+    expect(qmlFunction("markRead")).toContain("if (!surfaceOpen || !rendered || !seen) return");
     expect(window).toContain("readonly property bool peeking: view.peeking");
     expect(widget).toContain("w.inThread === true && w.peeking !== true");
   });
@@ -725,8 +726,29 @@ test("link preview URLs never ride argv", () => {
 
 // Invariant: A conversation is read only after a snapshot RENDERED, and only through
 // the newest ts in that snapshot — never the sidebar's (Astra A#2, A#3).
+test("the poller skips an empty snapshot and preserves a newer unread", () => {
+  const methods = service.slice(service.indexOf("function markThreadRead"), service.indexOf("  Process {\n    id: collector"));
+  const host = new Function("snapshot", `
+    var popout = snapshot, threads = [{chat: "fixture", last_ts: "later", unread: 1}]
+    var unread = 1, windowLoader = {}, refreshes = []
+    function noteLocalRead() {}
+    function countUnreadThreads(list) { return list[0].unread }
+    function refresh(...args) { refreshes.push(args) }
+    ${methods}
+    return {activeReadChat, markThreadRead, refreshes, unreadCount: () => unread}
+  `)({opened: true, inThread: true, active: {chat: "fixture"}, rendered: true, seenTs: ""});
+  expect(host.activeReadChat()).toBe("");
+  host.markThreadRead("fixture", "");
+  expect(host.refreshes).toEqual([]);
+  host.markThreadRead("fixture", "early");
+  expect(host.unreadCount()).toBe(1);
+  expect(host.refreshes).toEqual([[true, false, "fixture", "early"]]);
+  host.markThreadRead("fixture", "later");
+  expect(host.unreadCount()).toBe(0);
+});
+
 test("reads require a rendered snapshot and carry its own timestamp", () => {
-  expect(panel).toContain("property bool rendered: false");
+  expect(panel).toContain('readonly property bool rendered: threadState === "ready"');
   expect(panel).toContain("root.markRead(root.threadRunningChat, seen)");   // through the peek gate, same `seen`
   expect(widget).toContain("s.rendered === true");
   expect(widget).toContain('return s ? String(s.seenTs || "") : ""');
@@ -785,7 +807,7 @@ describe("per-conversation drafts", () => {
   });
 
   test("every edit is kept under the open chat and restored on open", () => {
-    expect(panel).toContain("onTextChanged: if (root.active) root.drafts[String(root.active.chat)] = text");
+    expect(panel).toContain("if (root.active) root.drafts[String(root.active.chat)] = text");
     expect(panel).toContain('composeField.text = drafts[String(t.chat)] || ""');
   });
 

@@ -27,6 +27,134 @@ Item {
       view.focusDefault()
     }
 
+    function processFor(script) {
+      var process = Array.from(view.children).find(child =>
+        typeof child.scriptTail === "function" && child.scriptTail() === script)
+      verify(process, script)
+      process.automatic = false
+      return process
+    }
+
+    function test_fileCompletionCannotTakeAnotherSendOrDraft() {
+      view.openThread({chat: "+15551234567"})
+      tryCompare(view, "rendered", true)
+      view.setDraft("/fixture/file")
+      view.composeEditor.text = "caption"
+      view.send()
+      var file = processFor("send-file.ts")
+      view.openThread(view.threads[1])
+      tryCompare(view, "rendered", true)
+      view.composeEditor.text = "new message"
+      view.send()
+      var message = processFor("wa.ts")
+      view.setDraft("/fixture/file")
+      view.composeEditor.text = "new message"
+      file.finish('{"ok":true}')
+      compare(view.draftPath, "/fixture/file")
+      compare(view.composeEditor.text, "new message")
+      message.finish("", 69)
+      compare(view.pendingSends[0].failed, true)
+      compare(view.pendingSends[0].chat, view.active.chat)
+    }
+
+    function test_reattachedFileSurvivesEarlierCompletion() {
+      view.openThread({chat: "+15551234567"})
+      tryCompare(view, "rendered", true)
+      view.setDraft("/fixture/file")
+      view.composeEditor.text = "caption"
+      view.send()
+      var file = processFor("send-file.ts")
+      view.clearDraft()
+      view.setDraft("/fixture/file")
+      file.finish('{"ok":true}')
+      compare(view.draftPath, "/fixture/file")
+      compare(view.composeEditor.text, "caption")
+    }
+
+    function test_foldedReplyUsesIncomingBridge() {
+      var alias = view.threads[0].chat
+      view.openThread({chat: "+15551234567", aliases: [alias]})
+      tryCompare(view, "rendered", true)
+      view.bubbles[0].chat = alias
+      view.composeEditor.text = "reply"
+      view.send()
+      var message = processFor("wa.ts")
+      compare(message.command.slice(2, 5), ["send", "--to", alias])
+      compare(message.input, "reply")
+      compare(view.pendingSends[0].chat, view.active.chat)
+    }
+
+    function test_pasteAfterReopeningDoesNotModifyNewDraft() {
+      view.openThread(view.threads[0])
+      tryCompare(view, "rendered", true)
+      view.startPaste()
+      var paste = processFor("paste.ts")
+      view.back()
+      view.openThread(view.threads[0])
+      view.composeEditor.text = "new"
+      paste.finish('{"kind":"text","text":"old"}')
+      compare(view.composeEditor.text, "new")
+    }
+
+    function test_recoveryAfterSameThreadSnapshot() {
+      view.openThread(view.threads[0])
+      var process = processFor("thread.ts")
+      var good = process.reply
+      process.finish(good)
+      var seen = view.seenTs
+      view.requestThreadLoad(view.active.chat)
+      process.finish("broken")
+      verify(!view.rendered)
+      view.requestThreadLoad(view.active.chat)
+      process.finish(good)
+      verify(view.rendered)
+      compare(view.bubbles.length, 2)
+      compare(view.note, "")
+      compare(view.seenTs, seen)
+      view.back()
+      verify(!view.rendered)
+      compare(view.seenTs, "")
+    }
+
+    function test_emptySnapshotCannotReadSidebar() {
+      view.openThread(view.threads[0])
+      processFor("thread.ts").finish('{"ok":true,"bubbles":[]}')
+      compare(view.hostWidget.reads, [])
+    }
+
+    function test_failedPeekAndReconnect() {
+      view.peeking = true
+      view.showThread(view.threads[0])
+      var process = processFor("thread.ts")
+      process.finish('{"ok":false}')
+      view.commitPeek()
+      compare(view.hostWidget.reads, [])
+      view.hostWidget.online = false
+      view.hostWidget.online = true
+      tryCompare(process, "running", true)
+      process.finish(process.reply)
+      compare(view.hostWidget.reads.length, 1)
+      compare(view.hostWidget.reads[0].seen, view.bubbles[1].ts)
+    }
+
+    function test_searchReplyAfterReopeningEmptyField() {
+      view.searchFor("old")
+      var process = processFor("search.ts")
+      view.exitSearch()
+      view.startSearch()
+      process.finish('{"ok":true,"results":[{"chat":"old"}]}')
+      compare(view.searchResults, [])
+    }
+
+    function test_contactReplyAfterReopeningEmptyField() {
+      view.newChatFor("old")
+      var process = processFor("contact-search.ts")
+      view.exitNew()
+      view.startNew()
+      process.finish('{"ok":true,"results":[{"name":"old"}]}')
+      compare(view.newResults, [])
+    }
+
     function test_searchUpdatesOnEdit() {
       view.startSearch()
       tryCompare(view, "editorActive", true)

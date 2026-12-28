@@ -16,6 +16,14 @@ Item {
   property string reply: ""
   signal started()
   signal exited(int exitCode, int exitStatus)
+  onAutomaticChanged: if (!automatic) respond.stop()
+  function finish(output, code, error) {
+    respond.stop()
+    if (stdout) { stdout.text = output; stdout.streamFinished() }
+    if (stderr) { stderr.text = error || ""; stderr.streamFinished() }
+    running = false
+    exited(code || 0, 0)
+  }
   function scriptTail() { return String((command || [])[1] || "").split("/").pop() }
   function write(data) {
     if (!running || !stdinEnabled) throw new Error("stdin is not open")
@@ -42,11 +50,6 @@ Item {
   Timer {
     id: respond
     interval: 30
-    onTriggered: {
-      if (proc.stdout) { proc.stdout.text = proc.reply; proc.stdout.streamFinished() }
-      if (proc.stderr) { proc.stderr.text = ""; proc.stderr.streamFinished() }
-      proc.running = false
-      proc.exited(0, 0)
-    }
+    onTriggered: proc.finish(proc.reply)
   }
 }

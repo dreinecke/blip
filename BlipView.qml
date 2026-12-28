@@ -247,10 +247,8 @@ FocusScope {
   // Invariant: Compose draft attachment (one per message in v1).
   property string draftPath: ""
   property string draftLabel: ""
-  // Invariant: What the in-flight file send / paste belong to, so late completions
-  // can't clobber a NEWER draft or land in a DIFFERENT conversation.
-  property string sendDraftPath: ""
-  property string pasteChat: ""
+  property int attachmentRevision: 0
+  property int textRevision: 0
 
   readonly property var threads: hostWidget ? hostWidget.threads : []
   readonly property var pinnedThreads: root.threads.filter(function(t) { return t.pinned === true })
@@ -381,14 +379,16 @@ FocusScope {
 
   property var active: null          // selected thread object, null = list view
   property var bubbles: []           // decorated messages for `active` (see thread.ts)
-  property bool loading: false
+  property string threadState: "idle"
+  readonly property bool loading: threadState === "loading"
   // Invariant: A conversation is READ only after a snapshot of it actually rendered.
   // `rendered` is false from openThread until bubbles land; a failed load
   // (timeout, bad JSON) leaves it false, so a later refresh cannot mark the
   // conversation read unseen (Astra A#2). `seenTs` is the newest ts IN that
   // snapshot — what the eye saw — and is what every read mark carries; the
   // sidebar's last_ts can be newer than anything on screen (Astra A#3).
-  property bool rendered: false
+  readonly property bool rendered: threadState === "ready"
+  property string threadError: ""
   property string seenTs: ""
   property string note: ""           // transient status line (send result, errors)
   property int cursor: -1            // keyboard row selection in list view
@@ -430,13 +430,9 @@ FocusScope {
   property string bubblesJson: ""       // last rendered bubbles, for no-op reload detection
   property bool firstLoad: true         // first load of the open thread pins to bottom
   property string pendingThreadChat: "" // latest chat requested while it runs
-  property string sendChat: ""          // immutable context for the current send
-  property string sendText: ""
-  property string sendLocalId: ""
   property int nextSendId: 0
   property int pendingRevision: 0
   property int threadPendingRevision: 0
-  property string sendStamp: ""         // local "YYYY-MM-DD HH:mm:ss" the current send was typed at
   // Invariant: Text sends queue instead of refusing while one is on the wire; each gets
   // its bubble the instant Enter is pressed (see pendingSends).
   property var sendQueue: []
@@ -527,6 +523,18 @@ FocusScope {
   // is no copy to make and no change to signal.
   readonly property var drafts: hostWidget ? hostWidget.draftCache : ({})
 
+  function setThreadState(state, seen, error) {
+    if (threadError && note === threadError) note = ""
+    threadError = error || ""
+    seenTs = seen || ""
+    threadState = state
+    if (threadError) note = threadError
+  }
+  onOnlineChanged: {
+    if (online && surfaceOpen && inThread && threadState === "failed")
+      requestThreadLoad(String(active.chat))
+  }
+
   /** Drop the thread on screen, peeked or opened: the pane is empty again, a
    *  load still in flight is ignored when it lands, and a share sheet over it
    *  goes too (it belonged to the link you were looking at). */
@@ -535,9 +543,10 @@ FocusScope {
     peekTimer.stop()
     peeking = false
     active = null
+    clearDraft()
     bubbles = []
     note = ""
-    loading = false
+    setThreadState("idle")
     pendingThreadChat = ""
   }
   /** Leaving the list for the search or new-message field: a thread that was
@@ -550,6 +559,7 @@ FocusScope {
   /** Back to the list view, scrolled to top — the host calls this on open. */
   function resetToList() {
     clearThread()
+    cancelSearches()
     if (contactReview.opened) contactReview.close()
     cursor = -1
     composeField.text = ""
@@ -570,7 +580,6 @@ FocusScope {
   function back() {
     clearThread()
     composeField.text = ""
-    clearDraft()   // a queued file must never survive into another thread
     pinToBottom = false
     // Invariant: Top of the list for a mouse user; the cursor row for a keyboard user.
     Qt.callLater(function() {
@@ -604,11 +613,12 @@ FocusScope {
     if (!peeking) return
     peeking = false
     // Invariant: A load still running marks it on completion (peeking is false by then).
-    if (!loading) markRead(String(active.chat), seenTs)
+    if (inThread) markRead(String(active.chat), seenTs)
   }
   /** The one gate for "this thread was looked at": a surface that marks read,
    *  and not a thread merely peeked. */
   function markRead(chat, seen) {
+    if (!surfaceOpen || !rendered || !seen) return
     if (hostWidget && readActive && !peeking) hostWidget.markThreadRead(chat, seen)
   }
   function showThread(t) {
@@ -616,12 +626,10 @@ FocusScope {
     activeLastTs = String(t.last_ts || "")
     bubbles = []
     bubblesJson = ""
-    rendered = false
-    seenTs = ""
+    setThreadState("loading")
     firstLoad = true
     pushPending = false
     note = ""
-    loading = true
     composeField.text = drafts[String(t.chat)] || ""   // this conversation's unsent text
     composeField.cursorPosition = composeField.length
     clearDraft()   // a queued file must never survive into another thread
@@ -1009,6 +1017,7 @@ FocusScope {
   function setDraft(path) {
     var p = String(path || "")
     if (p === "") return
+    attachmentRevision++
     draftPath = p
     var parts = p.split("/")
     draftLabel = parts[parts.length - 1] || "file"
@@ -1016,13 +1025,14 @@ FocusScope {
   }
 
   function clearDraft() {
+    attachmentRevision++
     draftPath = ""
     draftLabel = ""
   }
 
   function startPaste() {
     if (pasteProc.running || !inThread) return
-    pasteChat = String(active.chat)
+    pasteProc.revision = attachmentRevision
     pasteProc.command = ["bun", root.pasteScript]
     pasteProc.running = true
   }
@@ -1053,6 +1063,7 @@ FocusScope {
     cursor = 0
   }
   function exitNew() {
+    cancelContactSearch()
     newMode = false
     newResults = []
     newNote = ""
@@ -1070,6 +1081,11 @@ FocusScope {
   // never surface Alice's results under Bob's query (Codex HIGH, 1.2.0).
   property int contactSeq: 0
   property string contactPending: ""
+  function cancelContactSearch() {
+    contactSeq++
+    contactPending = ""
+    newSearchTimer.stop()
+  }
   function threadRecencyJson() {
     var rec = {}
     for (var i = 0; i < threads.length; i++) {
@@ -1120,6 +1136,7 @@ FocusScope {
     // Invariant: The recency map names every conversation you have. argv is world-readable
     // through `ps`, so it goes on stdin — the same rule message text follows.
     contactProc.command = ["bun", root.contactScript, q, "--recency-stdin"]
+    contactProc.seq = contactSeq
     contactProc.startWithInput(root.threadRecencyJson())
   }
   function acceptNewField() {
@@ -1168,6 +1185,7 @@ FocusScope {
   }
 
   function exitSearch() {
+    cancelMessageSearch()
     searching = false
     searchResults = []
     searchNote = ""
@@ -1271,6 +1289,15 @@ FocusScope {
   // when the runner frees up — same pattern as thread loads.
   property int searchSeq: 0
   property string searchPending: ""
+  function cancelMessageSearch() {
+    searchSeq++
+    searchPending = ""
+    searchTimer.stop()
+  }
+  function cancelSearches() {
+    cancelMessageSearch()
+    cancelContactSearch()
+  }
   function threadIdentitiesJson() {
     var out = []
     for (var i = 0; i < threads.length; i++) {
@@ -1292,6 +1319,7 @@ FocusScope {
     // Invariant: The query is message text once a sentence is pasted in: it rides the
     // same stdin payload as the sidebar identities, never argv (Astra B#2).
     searchProc.command = ["bun", root.searchScript, "--stdin", "40"]
+    searchProc.seq = searchSeq
     searchProc.startWithInput(JSON.stringify({ query: q, threads: JSON.parse(threadIdentitiesJson()) }))
   }
 
@@ -1305,7 +1333,7 @@ FocusScope {
   property bool pushPending: false
   function pushReload() {
     if (!inThread || !surfaceOpen) return
-    if (!flick.stick) { pushPending = true; return }
+    if (rendered && !flick.stick) { pushPending = true; return }
     if (threadProc.running && pendingThreadChat !== "") return
     pinToBottom = true
     requestThreadLoad(String(active.chat))
@@ -1414,10 +1442,8 @@ FocusScope {
         return
       }
       note = "sending…"
-      sendChat = String(root.active.chat)
-      sendText = text
+      fileSendProc.job = {chat: String(root.active.chat), attachment: attachmentRevision, caption: textRevision}
       // Invariant: send-file.ts owns target resolution (group guid or DM handle).
-      sendDraftPath = draftPath
       // Invariant: caption on stdin — never in this process's argv (audit #4, war room #1/#13)
       fileSendProc.command = ["bun", root.sendFileScript, fileTarget, draftPath, "--caption-stdin"]
         .concat(/^(SMS|RCS)$/i.test(String(root.active.service || "")) ? ["--service", String(root.active.service).toUpperCase()] : [])
@@ -1449,7 +1475,8 @@ FocusScope {
     root.pinToBottom = true
     composeField.text = ""
     note = ""
-    root.sendQueue = root.sendQueue.concat([{ chat: chat, text: text, stamp: stamp, localId: localId, target: target }])
+    root.sendQueue = root.sendQueue.concat([{ chat: chat, text: text, stamp: stamp, localId: localId,
+                                             bridge: sendTarget, target: target }])
     pumpSend()
   }
 
@@ -1491,15 +1518,12 @@ FocusScope {
     if (sendProc.running || root.sendQueue.length === 0) return
     var job = root.sendQueue[0]
     root.sendQueue = root.sendQueue.slice(1)
-    root.sendChat = job.chat
-    root.sendText = job.text
-    root.sendStamp = job.stamp
-    root.sendLocalId = job.localId
+    sendProc.job = job
     sendProc.lastErr = ""
     root.reloadTries = 0
     // Invariant: Body on STDIN (--text-stdin), never argv: argv is readable by every
     // process on this machine and travels through ssh into the Mac's ps.
-    sendProc.command = root.bridgeArgv(job.chat, "send").concat(job.target).concat(["--yes", "--text-stdin", "--keep-dashes"])
+    sendProc.command = root.bridgeArgv(job.bridge, "send").concat(job.target).concat(["--yes", "--text-stdin", "--keep-dashes"])
     sendProc.startWithInput(job.text)
   }
 
@@ -1567,7 +1591,6 @@ FocusScope {
           root.requestThreadLoad(root.threadRunningChat)
           return
         }
-        root.loading = false
         try {
           var d = JSON.parse(text.trim())
           if (d.ok === true) {
@@ -1598,15 +1621,13 @@ FocusScope {
               // Performance: Nothing changed — do NOT rebuild the Repeater (a rebuild
               // resets scroll and re-decodes every image). Push pings mostly
               // produce identical content; this makes them free.
-              root.rendered = true
-              root.seenTs = seen
+              root.setThreadState("ready", seen)
               root.markRead(root.threadRunningChat, seen)
               return
             }
             root.bubblesJson = j
             root.bubbles = list
-            root.rendered = true
-            root.seenTs = seen
+            root.setThreadState("ready", seen)
             // Invariant: Pin only on the thread's FIRST load or when the user was
             // already at the bottom — never while they read history.
             root.pinToBottom = root.firstLoad || flick.stick
@@ -1616,14 +1637,10 @@ FocusScope {
             // and only through what loaded, never the sidebar's newer ts.
             root.markRead(root.threadRunningChat, seen)
           } else {
-            root.bubbles = []
-            root.rendered = false
-            root.note = String(d.error || "could not load this thread")
+            root.setThreadState("failed", "", String(d.error || "could not load this thread"))
           }
         } catch (e) {
-          root.bubbles = []
-          root.rendered = false
-          root.note = "could not load this thread"
+          root.setThreadState("failed", "", "could not load this thread")
         }
       }
     }
@@ -1631,28 +1648,27 @@ FocusScope {
       var completedChat = root.threadRunningChat
       var belongsHere = root.inThread && String(root.active.chat) === completedChat
       root.threadRunningChat = ""
-      if (belongsHere && root.pendingThreadChat === "") root.loading = false
-      if (belongsHere && code !== 0) root.note = "thread loader failed (exit " + code + ")"
+      if (belongsHere && root.pendingThreadChat === "" && (root.loading || code !== 0))
+        root.setThreadState("failed", "", "thread loader failed (exit " + code + ")")
       if (root.pendingThreadChat !== "") Qt.callLater(root.startNextThreadLoad)
     }
   }
 
   InputProcess {
     id: sendProc
+    property var job: null
     property string lastErr: ""
     // Invariant: imsg-send says WHY it refused (too long, not authorized, no SMS chat) on
     // stderr; "send failed (exit 1)" told the user nothing (war room #24).
     stderr: StdioCollector { onStreamFinished: sendProc.lastErr = text.trim().split("\n").filter(function(l) { return l.trim() !== "" }).pop() || "" }
     onExited: function(code, status) {
-      var completedChat = root.sendChat
-      var completedText = root.sendText
-      var completedStamp = root.sendStamp
-      var completedId = root.sendLocalId
+      if (!job) return
+      var completedChat = job.chat
+      var completedText = job.text
+      var completedStamp = job.stamp
+      var completedId = job.localId
       var belongsHere = root.inThread && String(root.active.chat) === completedChat
-      root.sendChat = ""
-      root.sendText = ""
-      root.sendStamp = ""
-      root.sendLocalId = ""
+      job = null
       if (code === 0) {
         // Invariant: A URL you just SHARED opens the sheet too (Fred, 2.3.0): send it,
         // then offer the QR / LocalSend / copy for the same link.
@@ -1741,11 +1757,12 @@ FocusScope {
   // Invariant: Clipboard snapshot (Ctrl+V): image → draft chip, text → insert at cursor.
   Process {
     id: pasteProc
+    property int revision: 0
     stdout: StdioCollector {
       onStreamFinished: {
         // Invariant: A slow clipboard read must never attach content to a conversation
         // the user has since navigated away from (Codex finding #2).
-        if (!root.inThread || String(root.active.chat) !== root.pasteChat) return
+        if (!root.inThread || root.attachmentRevision !== pasteProc.revision) return
         try {
           var d = JSON.parse(text.trim())
           if (d.kind === "image" || d.kind === "file") root.setDraft(String(d.path || ""))
@@ -1760,9 +1777,13 @@ FocusScope {
   // Invariant: File send via send-file.ts (target resolution + stdin transfer live there).
   InputProcess {
     id: fileSendProc
+    property var job: null
     stdout: StdioCollector {
       onStreamFinished: {
-        var belongsHere = root.inThread && String(root.active.chat) === root.sendChat
+        var sent = fileSendProc.job
+        if (!sent) return
+        fileSendProc.job = null
+        var belongsHere = root.inThread && String(root.active.chat) === sent.chat
         var ok = false, err = "file send failed"
         try {
           var d = JSON.parse(text.trim())
@@ -1772,18 +1793,16 @@ FocusScope {
         if (ok) {
           // Invariant: Only clear the draft this send actually shipped — the user may
           // have queued a NEWER file while this one was in flight.
-          if (root.draftPath === root.sendDraftPath) root.clearDraft()
-          if (belongsHere) {
-            root.note = ""
-            if (composeField.text === root.sendText) composeField.text = ""
+          if (belongsHere && root.note === "sending…") root.note = ""
+          if (belongsHere && root.attachmentRevision === sent.attachment) {
+            root.clearDraft()
+            if (root.textRevision === sent.caption) composeField.text = ""
           }
-          root.reloadChat = root.sendChat
+          root.reloadChat = sent.chat
           reloadTimer.restart()
         } else if (belongsHere) {
           root.note = err
         }
-        root.sendChat = ""
-        root.sendText = ""
         if (belongsHere) composeField.forceActiveFocus()
       }
     }
@@ -1793,7 +1812,6 @@ FocusScope {
   InputProcess {
     id: contactProc
     property int seq: 0
-    onStarted: seq = root.contactSeq
     stdout: StdioCollector {
       onStreamFinished: {
         if (!root.newMode || contactProc.seq !== root.contactSeq) return // Esc'd or superseded
@@ -1820,7 +1838,6 @@ FocusScope {
   InputProcess {
     id: searchProc
     property int seq: 0
-    onStarted: seq = root.searchSeq
     stdout: StdioCollector {
       onStreamFinished: {
         if (!root.searching || searchProc.seq !== root.searchSeq) return // Esc'd or superseded
@@ -3671,7 +3688,10 @@ FocusScope {
                 // the draft; leaving a thread nulls active BEFORE clearing, so the
                 // draft stays. Loading a draft in openThread fires this too and
                 // writes the same text back, which is harmless.
-                onTextChanged: if (root.active) root.drafts[String(root.active.chat)] = text
+                onTextChanged: {
+                  root.textRevision++
+                  if (root.active) root.drafts[String(root.active.chat)] = text
+                }
                 // Invariant: NEVER disabled: this field is the panel's exclusive keyboard-focus
                 // holder, and disabling the focused editor dismisses the whole
                 // panel (0.7.2 postmortem; Codex design review #8). readOnly

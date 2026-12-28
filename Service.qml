@@ -315,11 +315,12 @@ Item {
    *  message that arrived after the snapshot the user is looking at
    *  (Astra A#3). */
   function markThreadRead(chat, seen) {
+    if (!seen) return
     var c = String(chat)
-    var lastTs = seen ? String(seen) : ""
+    var lastTs = String(seen)
     var list = threads.map(function(t) {
       if (String(t.chat) !== c) return t
-      if (lastTs === "") lastTs = String(t.last_ts || "")
+      if (String(t.last_ts || "") > lastTs) return t
       return t.unread > 0 ? Object.assign({}, t, { unread: 0 }) : t
     })
     noteLocalRead(c, lastTs)
@@ -352,7 +353,7 @@ Item {
     var s = readingSurface()
     // Invariant: a still-LOADING conversation is not yet read (Codex #4), and neither is
     // one whose load FAILED — nothing was seen (Astra A#2)
-    return (s && s.loading !== true && s.rendered === true) ? String(s.active.chat) : ""
+    return (s && s.loading !== true && s.rendered === true && s.seenTs) ? String(s.active.chat) : ""
   }
   function activeSeenTs() {
     var s = readingSurface()
