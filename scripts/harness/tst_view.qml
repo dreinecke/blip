@@ -133,8 +133,8 @@ Item {
       view.composeEditor.text = "caption"
       view.send()
       var file = processFor("send-file.ts")
-      view.clearDraft()
       view.setDraft("/fixture/file")
+      view.composeEditor.text = "caption"
       file.finish('{"ok":true}')
       compare(view.draftPath, "/fixture/file")
       compare(view.composeEditor.text, "caption")
@@ -220,14 +220,36 @@ Item {
       compare(view.composeEditor.text, "newer")
     }
 
-    function test_captionKeptForTheNextFileStaysADraft() {
+    function test_enterTakesTheFileAndItsCaptionOutOfTheComposer() {
+      var file = sendFileWithCaption()
+      compare(view.draftPath, "")
+      compare(view.composeEditor.text, "")
+      view.send()
+      compare(view.outbox.queue.length, 0)
+      file.finish('{"ok":true}')
+      tryCompare(view.outbox, "busy", false)
+      compare(view.composeEditor.text, "")
+    }
+
+    function test_clearingTheChipDuringTheUploadDoesNotBringTheCaptionBack() {
+      var file = sendFileWithCaption()
+      view.clearDraft()
+      file.finish('{"ok":true}')
+      compare(view.composeEditor.text, "")
+      view.openThread(view.threads[1])
+      view.openThread(fileChat)
+      compare(view.composeEditor.text, "")
+    }
+
+    function test_nextFileDoesNotTakeTheCaptionOfTheOneOnItsWay() {
       var file = sendFileWithCaption()
       view.setDraft("/fixture/other")
       file.finish('{"ok":true}')
-      compare(view.composeEditor.text, "caption")
+      compare(view.draftPath, "/fixture/other")
+      compare(view.composeEditor.text, "")
       view.openThread(view.threads[1])
       view.openThread(fileChat)
-      compare(view.composeEditor.text, "caption")
+      compare(view.composeEditor.text, "")
     }
 
     function test_foldedReplyUsesIncomingBridge() {

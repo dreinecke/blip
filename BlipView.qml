@@ -248,7 +248,6 @@ FocusScope {
   property string draftPath: ""
   property string draftLabel: ""
   property int attachmentRevision: 0
-  property int textRevision: 0
 
   readonly property var threads: hostWidget ? hostWidget.threads : []
   readonly property var pinnedThreads: root.threads.filter(function(t) { return t.pinned === true })
@@ -1009,17 +1008,16 @@ FocusScope {
   function setDraft(path) {
     var p = String(path || "")
     if (p === "") return
-    attachmentRevision++
-    draftPath = p
-    var parts = p.split("/")
-    draftLabel = parts[parts.length - 1] || "file"
+    showAttachment(p)
     Qt.callLater(function() { composeField.forceActiveFocus() })
   }
 
-  function clearDraft() {
+  function clearDraft() { showAttachment("") }
+
+  function showAttachment(path) {
     attachmentRevision++
-    draftPath = ""
-    draftLabel = ""
+    draftPath = path
+    draftLabel = path === "" ? "" : path.split("/").pop() || "file"
   }
 
   function startPaste() {
@@ -1429,7 +1427,9 @@ FocusScope {
       var command = ["bun", root.sendFileScript, fileTarget, draftPath, "--caption-stdin"]
         .concat(/^(SMS|RCS)$/i.test(String(root.active.service || "")) ? ["--service", String(root.active.service).toUpperCase()] : [])
       outbox.enqueue({owner: root, file: true, chat: String(root.active.chat), command: command,
-                      text: trimmed !== "" ? text : "", attachment: attachmentRevision, caption: textRevision})
+                      text: trimmed !== "" ? text : "", path: draftPath})
+      clearDraft()
+      composeField.text = ""
       return
     }
 
@@ -1489,13 +1489,9 @@ FocusScope {
     if (job.owner === root && composeField.text === "") composeField.text = job.text
   }
 
-  function finishFileSend(job) {
-    if (note === "sending…") note = ""
-    if (attachmentRevision === job.attachment) {
-      clearDraft()
-      if (textRevision === job.caption) composeField.text = ""
-    }
-    if (!drafts[job.chat]) drafts[job.chat] = composeField.text
+  function restoreFile(job) {
+    if (draftPath === "") showAttachment(job.path)
+    if (composeField.text === "") composeField.text = job.text
   }
 
   Connections {
@@ -1504,13 +1500,14 @@ FocusScope {
       if (!root.inThread || String(root.active.chat) !== job.chat) return
       if (error) {
         if (!job.file) root.showSendFailure(job, error)
-        else if (composeField.text === "") composeField.text = job.text
+        else root.restoreFile(job)
         root.note = error
         return
       }
       if (job.owner === root) {
-        if (job.file) root.finishFileSend(job)
-        else {
+        if (job.file) {
+          if (root.note === "sending…") root.note = ""
+        } else {
           var sentUrls = root.allUrls(job.text)
           if (root.surfaceOpen && sentUrls.length) root.openShare(sentUrls, true)
         }
@@ -3597,7 +3594,6 @@ FocusScope {
                 // draft stays. Loading a draft in openThread fires this too and
                 // writes the same text back, which is harmless.
                 onTextChanged: {
-                  root.textRevision++
                   if (root.active) root.drafts[String(root.active.chat)] = text
                 }
                 // Invariant: NEVER disabled: this field is the panel's exclusive keyboard-focus
