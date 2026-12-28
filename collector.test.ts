@@ -1796,12 +1796,9 @@ describe("blip-setup installs the auto-update watcher (repo owns its unit)", () 
     const { mkdirSync, writeFileSync, existsSync } = require("node:fs");
     const fake = join(tmpdir(), "blip-watch-fakebin-" + process.pid);
     mkdirSync(fake, { recursive: true });
-    // Invariant: fake lock probe: plays back one state per call from the states file
     writeFileSync(join(fake, "lock"), [
       "#!/bin/sh",
-      `n=$(cat "$STATE_DIR/n" 2>/dev/null || echo 0)`,
-      `echo $((n + 1)) > "$STATE_DIR/n"`,
-      `s=$(sed -n "$((n + 1))p" "$STATE_DIR/states")`,
+      "IFS= read -r s || exit 3",
       'if [ "$s" = unlocked ]; then echo unlocked; exit 0; elif [ "$s" = garbage ]; then echo unknown; exit 3; else echo locked; exit 1; fi',
     ].join("\n"), { mode: 0o755 });
 
@@ -1811,13 +1808,11 @@ describe("blip-setup installs the auto-update watcher (repo owns its unit)", () 
       const bin = join(home, ".local", "bin");
       mkdirSync(bin, { recursive: true });
       writeFileSync(join(bin, "blip-auto-update"), '#!/bin/sh\necho fired >> "$HOME/fired.log"\n', { mode: 0o755 });
-      const stateDir = mkdtempSync(join(tmpdir(), "blip-watch-states-"));
-      writeFileSync(join(stateDir, "states"), states.join("\n") + "\n");
       const res = spawnSync("bash", [watch], {
+        input: states.join("\n") + "\n",
         encoding: "utf8",
         env: {
           HOME: home, PATH: "/usr/bin:/bin",
-          STATE_DIR: stateDir,
           BLIP_WATCH_LOCK_CMD: join(fake, "lock"),
           BLIP_WATCH_POLLS: String(states.length),
           BLIP_WATCH_SETTLE: "0",

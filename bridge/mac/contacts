@@ -45,7 +45,6 @@ import sys
 import time
 import urllib.parse
 from glob import glob
-from typing import Iterable
 
 ADDRESSBOOK_DIR = os.path.expanduser(
     "~/Library/Application Support/AddressBook"
@@ -780,31 +779,6 @@ def all_contacts() -> list[dict]:
     return list(seen.values())
 
 
-def build_lookup_index(contacts: Iterable[dict]) -> tuple[dict[str, dict], dict[str, dict]]:
-    """Return (phone_index, email_index) for fast handle resolution."""
-    phones: dict[str, dict] = {}
-    emails: dict[str, dict] = {}
-    # A key two DIFFERENT cards share names nobody — the same rule imsg's
-    # name_for applies; first-card-wins named whoever was listed first (Astra C#6).
-    ambiguous: set = set()
-    for c in contacts:
-        for p in c["phones"]:
-            key = normalize_phone(p["number"])
-            if key:
-                if key in phones and phones[key] is not c:
-                    ambiguous.add(("p", key))
-                phones.setdefault(key, c)
-        for e in c["emails"]:
-            key = normalize_email(e["address"])
-            if key:
-                if key in emails and emails[key] is not c:
-                    ambiguous.add(("e", key))
-                emails.setdefault(key, c)
-    for kind, key in ambiguous:
-        (phones if kind == "p" else emails).pop(key, None)
-    return phones, emails
-
-
 def render_contact_short(c: dict) -> str:
     bits = [c["name"]]
     if c["org"] and c["org"] != c["name"]:
@@ -859,14 +833,21 @@ def cmd_find(args):
 
 
 def cmd_lookup(args):
-    contacts = all_contacts()
-    phones, emails = build_lookup_index(contacts)
     needle = args.handle.strip()
-    hit = None
     if "@" in needle:
-        hit = emails.get(normalize_email(needle))
+        fields, value, normalize = "emails", "address", normalize_email
     else:
-        hit = phones.get(normalize_phone(needle))
+        fields, value, normalize = "phones", "number", normalize_phone
+    key = normalize(needle)
+    hit = None
+    if key:
+        for card in all_contacts():
+            if not any(normalize(field[value]) == key for field in card[fields]):
+                continue
+            if hit is not None:
+                hit = None
+                break
+            hit = card
     if not hit:
         print(f"(no contact for {needle})", file=sys.stderr)
         sys.exit(1)

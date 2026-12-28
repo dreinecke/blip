@@ -28,6 +28,32 @@ class Stdin:
 
 
 class ContactResolverTests(unittest.TestCase):
+    def test_lookup_stops_at_the_second_matching_card(self):
+        card = {"name": "Fixture", "phones": [{"number": "+15551234567"}] * 2, "emails": []}
+
+        def cards():
+            yield card
+            yield dict(card, name="Other")
+            self.fail("read past the second matching card")
+
+        args = mock.Mock(handle="+15551234567", json=False)
+        with mock.patch.object(contacts, "all_contacts", return_value=cards()), \
+             mock.patch.object(contacts.sys, "stderr", io.StringIO()), self.assertRaises(SystemExit) as result:
+            contacts.cmd_lookup(args)
+        self.assertEqual(result.exception.code, 1)
+
+    def test_lookup_counts_fields_on_one_card_once(self):
+        card = {"name": "Fixture", "phones": [{"number": "+15551234567"}] * 2,
+                "emails": [{"address": "fixture@example.com"}]}
+        with mock.patch.object(contacts, "all_contacts", return_value=[card]):
+            for handle in ("+1 555 123 4567", "FIXTURE@example.com"):
+                output = io.StringIO()
+                with redirect_stdout(output):
+                    contacts.cmd_lookup(mock.Mock(handle=handle, json=True))
+                self.assertEqual(json.loads(output.getvalue()), card)
+            with mock.patch.object(contacts.sys, "stderr", io.StringIO()), self.assertRaises(SystemExit):
+                contacts.cmd_lookup(mock.Mock(handle=" ", json=False))
+
     def test_handle_normalization(self):
         self.assertEqual(contacts.normalize_resolve_handle("+1 (555) 010-0001")[1], "5550100001")
         self.assertEqual(contacts.normalize_resolve_handle("Person@Example.COM")[1], "person@example.com")

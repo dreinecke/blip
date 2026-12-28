@@ -12,6 +12,7 @@ const panel = readFileSync(new URL("./BlipView.qml", import.meta.url), "utf8");
 const service = readFileSync(new URL("./Service.qml", import.meta.url), "utf8");
 const barWidget = readFileSync(new URL("./BarWidget.qml", import.meta.url), "utf8");
 const widget = service + "\n" + barWidget;
+const panelHostFile = readFileSync(new URL("./Panel.qml", import.meta.url), "utf8");
 const window = readFileSync(new URL("./BlipWindow.qml", import.meta.url), "utf8");
 
 function handleTextKeySource() {
@@ -409,7 +410,6 @@ describe("QML safety invariants", () => {
     expect(service).not.toContain("panelHost.panelLoader");
     // Invariant: (2) Panel identity (Omarchy's owner / switchPanelFrom) is the BAR
     // WIDGET, while message state comes from the service — two properties.
-    const panelHostFile = readFileSync(new URL("./Panel.qml", import.meta.url), "utf8");
     expect(panelHostFile).toContain("property var barHost: null");
     expect(panelHostFile).toContain("readonly property var barIdentity: barHost || root");
     expect(barWidget).toContain("target.barHost = root");
@@ -534,9 +534,8 @@ describe("QML safety invariants", () => {
     expect(list).toContain("indexOf: function(it) { return indexOfChat(it.modelData.chat) }");
     expect(panel).not.toContain("function edgeVisibleBubble");   // one edge finder for bubbles and lists
     expect(panel.split("else if (root.catchPagingKey(event.key)) event.accepted = true").length - 1).toBe(2);
-    const panelQml = readFileSync(new URL("./Panel.qml", import.meta.url), "utf8");
-    expect(panelQml).toContain("focusTarget: view.inThread ? view.composeEditor : view.navigationKeys");
-    expect(panelQml).toContain("onNavigationFocusRequested: view.navigationKeys.forceActiveFocus()");
+    expect(panelHostFile).toContain("focusTarget: view.inThread ? view.composeEditor : view.navigationKeys");
+    expect(panelHostFile).toContain("onNavigationFocusRequested: view.navigationKeys.forceActiveFocus()");
   });
 
   test("an old toast can still reopen its conversation (omarchy-exec-argv)", () => {
@@ -576,15 +575,24 @@ describe("media renders at its intended scale", () => {
 // refuses to load the type and BOTH surfaces render empty. That shipped in
 // 2.3.2 (BlipView's compose block, PR #28 vs #30) and was invisible until the
 // post-deploy log scan. Cheapest possible guard.
+test("the marker check reports only the first conflicting line", () => {
+  expect(firstConflict("Example.qml", "clean\n<<<<<<< branch\n=======\n>>>>>>> other")).toBe("Example.qml:2: <<<<<<< branch");
+  expect(firstConflict("Example.qml", "text: '======='\n========")).toBeUndefined();
+});
+
+function firstConflict(file: string, source: string): string | undefined {
+  const lines = source.split("\n");
+  const index = lines.findIndex(line => /^(<{7}|={7}|>{7})(\s|$)/.test(line));
+  if (index >= 0) return file + ":" + (index + 1) + ": " + lines[index];
+}
+
 test("no source file carries a merge conflict marker", () => {
-  for (const f of ["BlipView.qml", "BarWidget.qml", "Service.qml", "Panel.qml", "BlipWindow.qml"]) {
-    const src = readFileSync(new URL("./" + f, import.meta.url), "utf8");
-    for (const line of src.split("\n")) {
-      expect(
-        /^(<{7}|={7}|>{7})(\s|$)/.test(line) ? f + ": " + line : "clean",
-      ).toBe("clean");
-    }
-  }
+  const files = {
+    "BlipView.qml": panel, "BarWidget.qml": barWidget, "Service.qml": service,
+    "Panel.qml": panelHostFile, "BlipWindow.qml": window,
+  };
+  for (const [file, source] of Object.entries(files))
+    expect(firstConflict(file, source)).toBeUndefined();
 });
 
 // Invariant: Pinned threads render ONLY in the grid (the list is unpinnedThreads), and
@@ -722,8 +730,7 @@ test("reads require a rendered snapshot and carry its own timestamp", () => {
   expect(widget).toContain("s.rendered === true");
   expect(widget).toContain('return s ? String(s.seenTs || "") : ""');
   expect(widget).toContain("function markThreadRead(chat, seen)");
-  for (const host of ["./Panel.qml", "./BlipWindow.qml"]) {
-    const src = readFileSync(new URL(host, import.meta.url), "utf8");
+  for (const src of [panelHostFile, window]) {
     expect(src).toContain("readonly property bool rendered: view.rendered");
     expect(src).toContain("readonly property string seenTs: view.seenTs");
   }
@@ -731,9 +738,8 @@ test("reads require a rendered snapshot and carry its own timestamp", () => {
 
 // Algorithm: The app window counts as focused only when the active toplevel IS it.
 test("window focus is an exact title match, not a prefix", () => {
-  const win = readFileSync(new URL("./BlipWindow.qml", import.meta.url), "utf8");
-  expect(win).toContain('String(Hyprland.activeToplevel.title || "") === win.title');
-  expect(win).not.toContain('.indexOf("Blip") === 0');
+  expect(window).toContain('String(Hyprland.activeToplevel.title || "") === win.title');
+  expect(window).not.toContain('.indexOf("Blip") === 0');
 });
 
 // Invariant: Esc over the share sheet closes the sheet; a stale search never stays clickable;
