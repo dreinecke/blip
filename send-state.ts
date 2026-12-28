@@ -13,6 +13,7 @@ interface Delivery {
   text: string;
   from_me: boolean;
   pending?: boolean;
+  retracted?: boolean;
 }
 
 export function seenThrough(rows: Pick<Delivery, "pending" | "ts">[], partial: boolean): string {
@@ -26,15 +27,18 @@ export function seenThrough(rows: Pick<Delivery, "pending" | "ts">[], partial: b
   return latest;
 }
 
+// Invariant: Rows without an identity are numbered among their twins, newest first.
+// A row that leaves the window then cannot make a matched delivery look new.
 export function deliveryKeys(rows: Delivery[]): string[] {
-  const occurrences = new Map<string, number>();
-  return rows.map(row => {
+  const newerTwins = new Map<string, number>();
+  return rows.slice().reverse().map(row => {
     if (row.messageId) return JSON.stringify([row.chat, row.messageId]);
-    const key = JSON.stringify([row.chat, row.ts, row.from_me]);
-    const ordinal = occurrences.get(key) ?? 0;
-    occurrences.set(key, ordinal + 1);
-    return JSON.stringify([row.chat, row.ts, ordinal]);
-  });
+    const twin = [row.chat, row.ts, row.from_me, row.retracted === true, row.text];
+    const twinKey = JSON.stringify(twin);
+    const newer = newerTwins.get(twinKey) ?? 0;
+    newerTwins.set(twinKey, newer + 1);
+    return JSON.stringify([...twin, newer]);
+  }).reverse();
 }
 
 export function priorDeliveries(rows: Delivery[], text: string): string[] {

@@ -688,6 +688,24 @@ describe("pending sends (the bubble drawn before the Mac writes the row)", () =>
     expect(both.pending).toEqual([]);
   });
 
+  const withoutIdentity = (text: string, over: Partial<ImsgMessage> = {}) =>
+    decorate([msg({ from_me: true, text, ts: send().ts, ...over })], today)[0]!;
+  test.each([
+    ["another message", withoutIdentity("hello")],
+    ["an identical message that was unsent", withoutIdentity("ok", { retracted: true })],
+  ])("%s that leaves the window does not free the delivered row beside it", (_, neighbour) => {
+    const delivered = withoutIdentity("ok");
+    const pair = ["first", "second"].map(localId => send({ text: "ok", localId }));
+    for (const rows of [[neighbour, delivered], [delivered, neighbour]]) {
+      const first = withPendingSends(rows, pair, today, DEFAULT_FORMATS, now);
+      expect(first.pending.map(item => item.localId)).toEqual(["second"]);
+      const reload = withPendingSends([delivered], first.pending, today, DEFAULT_FORMATS, now);
+      expect(reload.pending.map(item => item.localId)).toEqual(["second"]);
+      const both = withPendingSends([delivered, withoutIdentity("ok")], reload.pending, today, DEFAULT_FORMATS, now);
+      expect(both.pending).toEqual([]);
+    }
+  });
+
   test("a Mac timestamp a little behind the Linux clock still resolves", () => {
     const landed = real({ text: "see you soon", ts: "2026-08-30 11:58:30" });
     const r = withPendingSends([landed], [send()], today, DEFAULT_FORMATS, now);

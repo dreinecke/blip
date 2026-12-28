@@ -45,6 +45,18 @@ test("a complete snapshot advances the read mark only through delivered rows", a
   }
 });
 
+test("a row without an identity keeps its key when an earlier row of the same second leaves", async () => {
+  const runtime = await import("./SendState.mjs");
+  const row = (text: string) => ({chat: "+15551234567", ts: "2026-09-09 12:00:00", from_me: true, text});
+  for (const module of [await import("./send-state"), runtime]) {
+    const [, delivered] = module.deliveryKeys([row("earlier"), row("repeat")]);
+    expect(module.deliveryKeys([row("repeat")])).toEqual([delivered]);
+    const twins = module.deliveryKeys([row("repeat"), row("repeat")]);
+    expect(new Set(twins).size).toBe(2);
+    expect(twins).toContain(delivered);
+  }
+});
+
 test("the deployed QML module agrees with the TypeScript state reducer", async () => {
   const runtime = await import("./SendState.mjs");
   const items = [{localId: "1"}, {localId: "2"}];

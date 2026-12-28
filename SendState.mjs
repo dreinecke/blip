@@ -13,15 +13,16 @@ function seenThrough(rows, partial) {
   return latest;
 }
 function deliveryKeys(rows) {
-  const occurrences = new Map;
-  return rows.map((row) => {
+  const newerTwins = new Map;
+  return rows.slice().reverse().map((row) => {
     if (row.messageId)
       return JSON.stringify([row.chat, row.messageId]);
-    const key = JSON.stringify([row.chat, row.ts, row.from_me]);
-    const ordinal = occurrences.get(key) ?? 0;
-    occurrences.set(key, ordinal + 1);
-    return JSON.stringify([row.chat, row.ts, ordinal]);
-  });
+    const twin = [row.chat, row.ts, row.from_me, row.retracted === true, row.text];
+    const twinKey = JSON.stringify(twin);
+    const newer = newerTwins.get(twinKey) ?? 0;
+    newerTwins.set(twinKey, newer + 1);
+    return JSON.stringify([...twin, newer]);
+  }).reverse();
 }
 function priorDeliveries(rows, text) {
   const wanted = text.trim();
