@@ -1036,7 +1036,7 @@ FocusScope {
   function startPaste() {
     if (pasteProc.running || !inThread) return
     pasteProc.revision = attachmentRevision
-    pasteProc.command = ["bun", root.pasteScript].concat(Object.values(fileDrafts), outbox ? outbox.failedFiles.map(file => file.path) : [])
+    pasteProc.command = ["bun", root.pasteScript].concat(Object.values(fileDrafts), outbox ? outbox.unsentFiles() : [])
     pasteProc.running = true
   }
 

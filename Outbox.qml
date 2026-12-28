@@ -27,6 +27,11 @@ Item {
     return job.localId
   }
 
+  /** The files that still have to go out: on their way, in the queue, or failed and kept to be sent again. */
+  function unsentFiles() {
+    return [sender.job].concat(queue, failedFiles).filter(job => job && job.file).map(job => job.path)
+  }
+
   function removeFailedFile(file) {
     failedFiles = failedFiles.filter(failed => failed.localId !== file.localId)
   }

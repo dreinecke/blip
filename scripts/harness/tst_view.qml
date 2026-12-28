@@ -348,6 +348,23 @@ Item {
       compare(processFor("paste.ts").command.slice(2), ["/fixture/file"])
     }
 
+    function test_pasteKeepsThePicturesOnTheirWay() {
+      var file = sendFileWithCaption()
+      view.startPaste()
+      var paste = processFor("paste.ts")
+      compare(paste.command.slice(2), ["/fixture/file"])
+      paste.finish('{"kind":"none"}')
+      file.finish('{"ok":false,"error":"refused"}')
+      tryCompare(view.outbox, "busy", false)
+
+      view.composeEditor.text = "words"
+      view.send()
+      view.sendFileAgain(view.failedFiles[0])
+      compare(view.outbox.queue.map(job => job.path), ["/fixture/file"])
+      view.startPaste()
+      compare(paste.command.slice(2), ["/fixture/file"])
+    }
+
     function draftInTwoWindows(text, path) {
       view.openThread(fileChat)
       if (path) view.setDraft(path)
