@@ -29,6 +29,7 @@ imsg = load_imsg()
 class KeywordHistoryTests(unittest.TestCase):
     def test_scans_every_match_and_returns_no_message_text(self):
         con = sqlite3.connect(":memory:")
+        self.addCleanup(con.close)
         con.row_factory = sqlite3.Row
         con.execute("CREATE TABLE chat (chat_identifier, room_name, handle, text, attributedBody, balloon_bundle_id, payload_data)")
         con.executemany("INSERT INTO chat VALUES (?, NULL, NULL, ?, NULL, NULL, NULL)",
@@ -63,6 +64,7 @@ class ShortNameTests(unittest.TestCase):
 class ChatProjectionTests(unittest.TestCase):
     def test_chat_json_deduplicates_parallel_service_rows(self):
         con = sqlite3.connect(":memory:")
+        self.addCleanup(con.close)
         con.row_factory = sqlite3.Row
         con.executescript("""
             CREATE TABLE chat (
@@ -106,6 +108,7 @@ class ChatProjectionTests(unittest.TestCase):
 
     def test_chat_json_labels_an_attachment_without_leaking_placeholder_text(self):
         con = sqlite3.connect(":memory:")
+        self.addCleanup(con.close)
         con.row_factory = sqlite3.Row
         con.executescript("""
             CREATE TABLE chat (
@@ -150,6 +153,7 @@ class ChatProjectionTests(unittest.TestCase):
 
     def test_named_group_migrations_coalesce_only_with_the_same_participants(self):
         con = sqlite3.connect(":memory:")
+        self.addCleanup(con.close)
         con.row_factory = sqlite3.Row
         con.executescript("""
             CREATE TABLE chat (

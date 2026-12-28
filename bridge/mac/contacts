@@ -275,49 +275,28 @@ def matching_records(handle: object) -> tuple[str, str, list[dict]]:
     matched_fields = 0
     paths = bounded_source_dbs()
     source_names = contact_source_names(paths)
+    if email:
+        table, column, predicate, parameter = "ZABCDEMAILADDRESS", "ZADDRESS", "lower(f.ZADDRESS)", key
+    else:
+        table, column, predicate, parameter = "ZABCDPHONENUMBER", "ZFULLNUMBER", "f.ZLASTFOURDIGITS", key[-4:]
+    query = f"""
+        SELECT r.ZUNIQUEID AS uid, r.ZFIRSTNAME AS first,
+               r.ZLASTNAME AS last, r.ZNICKNAME AS nick,
+               r.ZORGANIZATION AS org, r.ZMODIFICATIONDATE AS modified,
+               CASE WHEN r.ZTHUMBNAILIMAGEDATA IS NOT NULL
+                      OR r.ZIMAGEDATA IS NOT NULL THEN 1 ELSE 0 END AS photo,
+               f.{column} AS value, f.ZUNIQUEID AS field_uid
+        FROM {table} f
+        JOIN ZABCDRECORD r ON r.Z_PK = f.ZOWNER
+        WHERE {predicate} = ?
+        LIMIT ?
+    """
     for path in paths:
         if matched_fields >= MAX_MATCH_RECORDS:
             raise RuntimeError("too many matching contact cards; refine them in Contacts")
         try:
             with open_db(path) as con:
-                if email:
-                    kind = "email"
-                    rows = con.execute(
-                        """
-                        SELECT r.ZUNIQUEID AS uid, r.ZFIRSTNAME AS first,
-                               r.ZLASTNAME AS last, r.ZNICKNAME AS nick,
-                               r.ZORGANIZATION AS org,
-                               r.ZMODIFICATIONDATE AS modified,
-                               CASE WHEN r.ZTHUMBNAILIMAGEDATA IS NOT NULL
-                                          OR r.ZIMAGEDATA IS NOT NULL THEN 1 ELSE 0 END AS photo,
-                               e.ZADDRESS AS value, e.ZUNIQUEID AS field_uid,
-                               e.ZLABEL AS label
-                        FROM ZABCDEMAILADDRESS e
-                        JOIN ZABCDRECORD r ON r.Z_PK = e.ZOWNER
-                        WHERE lower(e.ZADDRESS) = ?
-                        LIMIT ?
-                        """,
-                        (key, MAX_MATCH_RECORDS + 1),
-                    ).fetchall()
-                else:
-                    kind = "phone"
-                    rows = con.execute(
-                        """
-                        SELECT r.ZUNIQUEID AS uid, r.ZFIRSTNAME AS first,
-                               r.ZLASTNAME AS last, r.ZNICKNAME AS nick,
-                               r.ZORGANIZATION AS org,
-                               r.ZMODIFICATIONDATE AS modified,
-                               CASE WHEN r.ZTHUMBNAILIMAGEDATA IS NOT NULL
-                                          OR r.ZIMAGEDATA IS NOT NULL THEN 1 ELSE 0 END AS photo,
-                               p.ZFULLNUMBER AS value, p.ZUNIQUEID AS field_uid,
-                               p.ZLABEL AS label
-                        FROM ZABCDPHONENUMBER p
-                        JOIN ZABCDRECORD r ON r.Z_PK = p.ZOWNER
-                        WHERE p.ZLASTFOURDIGITS = ?
-                        LIMIT ?
-                        """,
-                        (key[-4:], MAX_MATCH_RECORDS + 1),
-                    ).fetchall()
+                rows = con.execute(query, (parameter, MAX_MATCH_RECORDS + 1)).fetchall()
         except sqlite3.DatabaseError:
             continue
         for row in rows:
@@ -344,19 +323,12 @@ def matching_records(handle: object) -> tuple[str, str, list[dict]]:
                 "sourceName": source_names.get(source, "Contacts"),
                 "modified": float(row["modified"] or 0),
                 "photo": row["photo"] == 1,
-                "kind": kind,
-                "fields": [],
+                "matchCount": 0,
             })
-            field_uid = clean_text(row["field_uid"], 200)
-            field_value = clean_text(row["value"], 320)
-            if field_uid and field_value and len(record["fields"]) < MAX_REPAIR_FIELDS:
-                record["fields"].append({
-                    "id": field_uid,
-                    "value": field_value,
-                    "label": clean_text(row["label"], 80),
-                })
-            elif len(record["fields"]) >= MAX_REPAIR_FIELDS:
+            if record["matchCount"] >= MAX_REPAIR_FIELDS:
                 raise RuntimeError("too many matching fields on one contact card")
+            if clean_text(row["field_uid"], 200) and clean_text(row["value"], 320):
+                record["matchCount"] += 1
     return original, key, list(matches.values())
 
 
@@ -418,7 +390,7 @@ def contact_candidates(handle: object) -> tuple[str, list[dict], dict[str, list[
                     "sourceName": source_names[record["source"]]
                         or f"Contact source {source_numbers[record['source']]}",
                     "hasPhoto": record["photo"],
-                    "matchCount": max(1, len(record.get("fields", []))),
+                    "matchCount": max(1, record.get("matchCount", 0)),
                 }
                 for record in ordered_records
             ],

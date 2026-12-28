@@ -123,13 +123,35 @@ class ContactResolverTests(unittest.TestCase):
         self.assertEqual(len(by_name["alex rivera"]), 2)
         self.assertRegex(candidates[0]["token"], r"^sha256:[0-9a-f]{64}$")
 
+    def test_metadata_counts_fields_without_retaining_values(self):
+        con = sqlite3.connect(":memory:")
+        self.addCleanup(con.close)
+        con.row_factory = sqlite3.Row
+        con.executescript("""
+            CREATE TABLE ZABCDRECORD (Z_PK, ZUNIQUEID, ZFIRSTNAME, ZLASTNAME, ZNICKNAME,
+                ZORGANIZATION, ZMODIFICATIONDATE, ZTHUMBNAILIMAGEDATA, ZIMAGEDATA);
+            INSERT INTO ZABCDRECORD VALUES (1, 'card', 'Fixture', '', '', '', 1, NULL, NULL);
+            CREATE TABLE ZABCDPHONENUMBER (ZOWNER, ZUNIQUEID, ZFULLNUMBER, ZLASTFOURDIGITS, ZLABEL);
+            INSERT INTO ZABCDPHONENUMBER VALUES (1, 'a', '+15551234567', '4567', ''),
+                (1, 'b', '5551234567', '4567', ''), (1, '', '5551234567', '4567', '');
+            CREATE TABLE ZABCDEMAILADDRESS (ZOWNER, ZUNIQUEID, ZADDRESS, ZLABEL);
+            INSERT INTO ZABCDEMAILADDRESS VALUES (1, 'c', 'Fixture@example.com', '');
+        """)
+        with mock.patch.object(contacts, "bounded_source_dbs", return_value=["fixture"]), \
+             mock.patch.object(contacts, "contact_source_names", return_value={}), \
+             mock.patch.object(contacts, "open_db", return_value=con):
+            for handle, count in [("+15551234567", 2), ("fixture@example.com", 1)]:
+                _, _, records = contacts.matching_records(handle)
+                self.assertEqual(len(records), 1)
+                self.assertEqual(records[0].get("matchCount"), count)
+                self.assertNotIn("fields", records[0])
+            with mock.patch.object(contacts, "MAX_REPAIR_FIELDS", 1), self.assertRaises(RuntimeError):
+                contacts.matching_records("+15551234567")
+
     def test_candidate_counts_multiple_matching_fields_as_one_card(self):
         records = [{
             "name": "Alex Rivera", "uid": "one", "source": "a", "modified": 2,
-            "photo": False, "fields": [
-                {"id": "field-1", "value": "+15550100001", "label": "mobile"},
-                {"id": "field-2", "value": "5550100001", "label": "home"},
-            ],
+            "photo": False, "matchCount": 2,
         }]
         with mock.patch.object(
             contacts, "matching_records", return_value=("+15550100001", "5550100001", records)
@@ -141,9 +163,9 @@ class ContactResolverTests(unittest.TestCase):
     def test_candidates_exclude_inactive_account_cache_rows(self):
         records = [
             {"name": "Alex Rivera", "uid": "active", "source": "a", "modified": 2,
-             "photo": True, "fields": []},
+             "photo": True, "matchCount": 0},
             {"name": "Mom", "uid": "inactive", "source": "b", "modified": 3,
-             "photo": True, "fields": []},
+             "photo": True, "matchCount": 0},
         ]
         with mock.patch.object(
             contacts, "matching_records", return_value=("+15550100001", "5550100001", records)
