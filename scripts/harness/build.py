@@ -102,6 +102,7 @@ def build(dest: Path) -> None:
     shutil.copy(HARNESS / "Shell.qml", dest / "shell.qml")
     shutil.copy(HARNESS / "StubHost.qml", dest / "StubHost.qml")
     shutil.copytree(HARNESS / "mocks", dest / "mocks")
+    (dest / "mocks" / "Ui").mkdir(exist_ok=True)
 
     # repo QML/MJS copy with rewritten imports (TS files are never run)
     blip = dest / "blip"
