@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- **The window answers sooner.** With 300 conversations, showing it again took
+  1.5 seconds and now takes 0.06. A message you send shows after 19 ms instead
+  of 186, and leaving the search takes 14 ms instead of 444. Only the rows near
+  the view are drawn, and nothing is asked for while the window is closed.
+- **Nothing you send gets lost or goes out twice.** Sending goes on when you
+  close the window. A file that did not go out waits in its conversation with
+  its caption, the list marks that conversation, and only **Send again** sends
+  it once more. A draft sent from the panel leaves the window too, and what you
+  typed since then stays.
+- **Unread counts stay right** while a messenger is offline, when two windows
+  show the same conversation, and when a newer message arrives during a reload.
+- **The mute list's keyword scan reads the whole history.** It used to stop at a
+  limit and count as finished. A chat that never answers no longer keeps the
+  others from being searched.
+- **Contact details show the card you picked**, also when one person has cards
+  in several accounts.
 - Read-only contact review opens directly from conversations. Inspect matching
   source cards and open an exact card in Contacts on Mac. A bounded duplicate
   scan reuses results only while the handle set and Mac fingerprint match.
