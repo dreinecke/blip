@@ -304,6 +304,45 @@ Item {
       compare(processFor("paste.ts").command.slice(2), ["/fixture/file"])
     }
 
+    function test_unsentFileWaitsWithItsCaption_data() {
+      return [{tag: "another conversation"}, {tag: "window closed", closes: true}]
+    }
+
+    function test_unsentFileWaitsWithItsCaption(visit) {
+      var host = createTemporaryObject(sharedHost, parent)
+      view.hostWidget = host
+      view.openThread(fileChat)
+      tryCompare(view, "rendered", true)
+      view.setDraft("/fixture/file")
+      view.composeEditor.text = "caption"
+      if (visit.closes) reopenWindow(host)
+      else {
+        view.openThread(view.threads[1])
+        compare(view.draftPath, "")
+        view.openThread(fileChat)
+      }
+      tryCompare(view, "rendered", true)
+      compare(view.composeEditor.text, "caption")
+      view.send()
+      var file = processFor("send-file.ts")
+      compare(file.input, "caption")
+      compare(file.command[3], "/fixture/file")
+      view.openThread(view.threads[1])
+      view.openThread(fileChat)
+      compare(view.draftPath, "")
+    }
+
+    function test_unsentFileThatWasRemovedStaysAway() {
+      view.openThread(fileChat)
+      view.setDraft("/fixture/file")
+      view.startPaste()
+      compare(processFor("paste.ts").command.slice(2), ["/fixture/file"])
+      view.clearDraft()
+      view.openThread(view.threads[1])
+      view.openThread(fileChat)
+      compare(view.draftPath, "")
+    }
+
     function test_enterTakesTheFileAndItsCaptionOutOfTheComposer() {
       var file = sendFileWithCaption()
       compare(view.draftPath, "")

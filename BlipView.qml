@@ -518,6 +518,7 @@ FocusScope {
 
   // Invariant: The service shares drafts between surfaces. Message text stays in memory.
   readonly property var drafts: hostWidget ? hostWidget.draftCache : ({})
+  readonly property var fileDrafts: hostWidget ? hostWidget.fileDraftCache : ({})
 
   function setThreadState(state, seen, error) {
     if (threadError && note === threadError) note = ""
@@ -539,7 +540,7 @@ FocusScope {
     peekTimer.stop()
     peeking = false
     active = null
-    clearDraft()
+    showAttachment("")
     bubbles = []
     note = ""
     setThreadState("idle")
@@ -629,7 +630,8 @@ FocusScope {
     note = ""
     composeField.text = drafts[String(t.chat)] || ""   // this conversation's unsent text
     composeField.cursorPosition = composeField.length
-    clearDraft()   // a queued file must never survive into another thread
+    // Invariant: A file never moves into another thread. It comes back with the text it was attached to.
+    showAttachment(fileDrafts[String(t.chat)] || "")
     requestThreadLoad(String(t.chat))
   }
 
@@ -1009,12 +1011,16 @@ FocusScope {
 
   function setDraft(path) {
     var p = String(path || "")
-    if (p === "") return
+    if (p === "" || !inThread) return
+    fileDrafts[String(active.chat)] = p
     showAttachment(p)
     Qt.callLater(function() { composeField.forceActiveFocus() })
   }
 
-  function clearDraft() { showAttachment("") }
+  function clearDraft() {
+    if (inThread) delete fileDrafts[String(active.chat)]
+    showAttachment("")
+  }
 
   function showAttachment(path) {
     attachmentRevision++
@@ -1030,7 +1036,7 @@ FocusScope {
   function startPaste() {
     if (pasteProc.running || !inThread) return
     pasteProc.revision = attachmentRevision
-    pasteProc.command = ["bun", root.pasteScript].concat(outbox ? outbox.failedFiles.map(file => file.path) : [])
+    pasteProc.command = ["bun", root.pasteScript].concat(Object.values(fileDrafts), outbox ? outbox.failedFiles.map(file => file.path) : [])
     pasteProc.running = true
   }
 

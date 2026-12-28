@@ -15,6 +15,7 @@ QtObject {
   property var uiFontSize: null
   property var uiFontTheme: null
   property var draftCache: ({})
+  property var fileDraftCache: ({})
   readonly property var outbox: Blip.Outbox {}
   property var reads: []
   property int refreshCount: 0

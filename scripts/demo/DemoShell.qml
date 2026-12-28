@@ -17,6 +17,7 @@ ShellRoot {
     property bool healthy: true
     property string lastError: ""
     property var draftCache: ({})
+    property var fileDraftCache: ({})
     readonly property Outbox outbox: Outbox {}
     property string version: ""
     property string timeFormat: Quickshell.env("BLIP_DEMO_TIME_FORMAT") || "h:mm AP"
