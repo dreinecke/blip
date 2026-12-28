@@ -1028,11 +1028,10 @@ function readHistoryMatches(raw: string, phrases: string[], matches: Record<stri
 
 function readHistoryLine(line: string, phrases: string[], matches: Record<string, string>): boolean {
   const result = JSON.parse(line);
-  if (!Array.isArray(result?.matches)) return false;
+  if (!Array.isArray(result?.matches)) throw new Error("Not a scan result");
   for (const match of result.matches) {
-    if (typeof match?.chat !== "string" || !match.chat || !Number.isInteger(match.index)) return false;
-    const phrase = phrases[match.index];
-    if (!phrase) return false;
+    const phrase = phrases[match?.index];
+    if (typeof match?.chat !== "string" || !match.chat || !phrase) throw new Error("Not a scan match");
     matches[match.chat] = keywordDigest(phrase);
   }
   return result.complete === true;

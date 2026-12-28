@@ -556,6 +556,7 @@ describe("paste type picking", () => {
   });
 
   test("a pasted picture sweeps old ones, but not one that still has to be sent", () => {
+    expect(DRAFT_DIR.startsWith(join(tmpdir(), "blip-test-run-"))).toBe(true);
     mkdirSync(DRAFT_DIR, { recursive: true });
     const [old, kept] = ["old.png", "kept.png"].map((name) => join(DRAFT_DIR, name)) as [string, string];
     for (const file of [old, kept]) {

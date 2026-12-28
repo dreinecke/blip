@@ -504,7 +504,7 @@ describe("keyword history", () => {
 
   test("the scan prints a match while another chat still keeps it waiting", async () => {
     const release = Promise.withResolvers<void>();
-    const gateway = Bun.serve({port: 0, async fetch(request) {
+    const gateway = Bun.serve({hostname: "127.0.0.1", port: 0, async fetch(request) {
       const {pathname, searchParams} = new URL(request.url);
       if (pathname.startsWith("/api/sessions/")) return Response.json({status: "WORKING"});
       if (Number(searchParams.get("offset"))) return Response.json([]);

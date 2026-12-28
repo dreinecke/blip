@@ -2175,6 +2175,10 @@ test("partial keyword scans retry only unfinished bridges and distrust old array
   for (const value of [[], {complete: true}, {complete: true, matches: [{chat: "chat1", index: 1}]}]) {
     expect(scanKeywordHistory([phrase], () => ({status: 0, stdout: JSON.stringify(value)})).complete).toBe(false);
   }
+  const end = '{"complete":true,"matches":[]}';
+  for (const line of ['{"matches":7}', '{"matches":[{"chat":"chat1","index":1}]}', "null", "7"]) {
+    expect(scanKeywordHistory([phrase], () => ({status: 0, stdout: line + "\n" + end})).complete).toBe(false);
+  }
   const done = scanKeywordHistory([phrase], () => ({status: 0, stdout: '{"complete":true,"matches":[]}'}), partial.scans);
   expect(done.scannedKeywords).toEqual([digest]);
   expect(JSON.stringify(done.scans)).not.toContain(phrase);
