@@ -403,18 +403,18 @@ export class Waha {
   private get s(): string { return encodeURIComponent(this.conf.session); }
 
   /** Status first: a session that is not WORKING explains every empty result. */
-  async status(): Promise<string> {
-    const body = await this.call(`/api/sessions/${this.s}`);
+  async status(signal?: AbortSignal): Promise<string> {
+    const body = await this.call(`/api/sessions/${this.s}`, {signal});
     return String(body?.status || "UNKNOWN");
   }
 
-  async overview(limit: number, offset = 0): Promise<WaChatSummary[]> {
-    const rows = await this.call(`/api/${this.s}/chats/overview?limit=${limit}&offset=${offset}`);
+  async overview(limit: number, offset = 0, signal?: AbortSignal): Promise<WaChatSummary[]> {
+    const rows = await this.call(`/api/${this.s}/chats/overview?limit=${limit}&offset=${offset}`, {signal});
     if (!Array.isArray(rows)) throw new Error("Invalid chat overview");
     return rows;
   }
 
-  async messages(chat: string, limit: number, opts: { sinceStamp?: string; inboundOnly?: boolean; media?: boolean; offset?: number } = {}): Promise<WaMessage[]> {
+  async messages(chat: string, limit: number, opts: { sinceStamp?: string; inboundOnly?: boolean; media?: boolean; offset?: number; signal?: AbortSignal } = {}): Promise<WaMessage[]> {
     const q = new URLSearchParams({
       limit: String(limit),
       downloadMedia: opts.media ? "true" : "false",
@@ -425,7 +425,7 @@ export class Waha {
     const since = opts.sinceStamp ? fromStamp(opts.sinceStamp) : 0;
     if (since > 0) q.set("filter.timestamp.gte", String(since));
     if (opts.inboundOnly) q.set("filter.fromMe", "false");
-    const rows = await this.call(`/api/${this.s}/chats/${encodeURIComponent(chat)}/messages?${q}`);
+    const rows = await this.call(`/api/${this.s}/chats/${encodeURIComponent(chat)}/messages?${q}`, {signal: opts.signal});
     if (!Array.isArray(rows)) throw new Error("Invalid message list");
     return rows;
   }
@@ -518,6 +518,8 @@ type HistorySource = Pick<Waha, "overview" | "messages" | "status">;
 const HISTORY_CHATS_PER_PAGE = 500;
 const HISTORY_MESSAGES_PER_PAGE = 200;
 const CONCURRENT_CHAT_SCANS = 10;
+const HISTORY_REQUEST_TIMEOUT_MS = 10_000;
+const historyLimit = () => AbortSignal.timeout(HISTORY_REQUEST_TIMEOUT_MS);
 
 /**
  * Hands every page to `visit` until that has seen enough or the history ends, and says whether it got there.
@@ -562,7 +564,7 @@ async function chatMatches(source: HistorySource, row: WaChatSummary, needles: s
     return hits.size === needles.length;
   }
   const complete = await readHistory(
-    offset => source.messages(chat, HISTORY_MESSAGES_PER_PAGE, {offset}),
+    offset => source.messages(chat, HISTORY_MESSAGES_PER_PAGE, {offset, signal: historyLimit()}),
     message => String(message.id || ""),
     search,
   ).catch(() => false);
@@ -581,8 +583,8 @@ export async function keywordHistory(source: HistorySource, needles: string[], r
     report(chat.matches);
   }
   try {
-    if (await source.status() !== "WORKING") return {complete: false, matches};
-    const sawEveryChat = await readHistory(offset => source.overview(HISTORY_CHATS_PER_PAGE, offset), chatId, async rows => {
+    if (await source.status(historyLimit()) !== "WORKING") return {complete: false, matches};
+    const sawEveryChat = await readHistory(offset => source.overview(HISTORY_CHATS_PER_PAGE, offset, historyLimit()), chatId, async rows => {
       for (let start = 0; start < rows.length; start += CONCURRENT_CHAT_SCANS)
         await Promise.all(rows.slice(start, start + CONCURRENT_CHAT_SCANS).map(look));
       return false;

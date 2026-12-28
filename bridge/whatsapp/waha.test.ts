@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import {
   Waha, attachmentsOf, bodyText, chatId, chatName, chatOf, contactJid, explain,
   fromStamp, handleFromJid, isSkippableChat, isWhatsAppChat, isWhatsAppGroup,
@@ -459,6 +459,8 @@ describe("attachment resampling", () => {
 });
 
 describe("keyword history", () => {
+  const room = (count: number) => Array.from({length: count}, (_, index) => ({id: "room" + index + "@c.us"}));
+
   test("finds older messages and later chats beyond both page limits", async () => {
     const { keywordHistory } = await import("./waha");
     const chats = Array.from({length: 501}, (_, index) => ({id: "room" + index + "@c.us"}));
@@ -484,6 +486,35 @@ describe("keyword history", () => {
     };
     expect(await keywordHistory(bridge, ["sample"])).toEqual({complete: false, matches: [{chat: "a@c.us", index: 0}]});
     expect((await keywordHistory({...bridge, status: async () => "STOPPED"}, ["sample"])).complete).toBe(false);
+  });
+
+  test.each([
+    ["one chat", "room3%40c.us/messages", room(12).filter(chat => chat.id !== "room3@c.us")],
+    ["the list of chats", "/overview", []],
+    ["the session", "/api/sessions/", []],
+  ])("a request that is never answered holds up nothing else: %s", async (_what, unanswered, searched) => {
+    const { keywordHistory } = await import("./waha");
+    const waha = new Waha(CONF, (url, init) => {
+      if (url.includes(unanswered)) return new Promise((_, reject) => {
+        init.signal?.addEventListener("abort", () => reject(init.signal.reason));
+      });
+      const { pathname, searchParams } = new URL(url);
+      const body = pathname.startsWith("/api/sessions/") ? { status: "WORKING" }
+        : Number(searchParams.get("offset")) ? []
+        : pathname.endsWith("/overview") ? room(12) : [{ id: "one", body: "sample" }];
+      return Promise.resolve({ ok: true, json: async () => body });
+    });
+    const limit = spyOn(AbortSignal, "timeout").mockImplementation(() => {
+      const controller = new AbortController();
+      setImmediate(() => controller.abort(new Error("no answer in time")));
+      return controller.signal;
+    });
+    try {
+      const result = await Promise.race([keywordHistory(waha, ["sample"]), Bun.sleep(2000).then(() => "still waiting")]);
+      expect(result).toEqual({ complete: false, matches: searched.map(chat => ({ chat: chat.id, index: 0 })) });
+    } finally {
+      limit.mockRestore();
+    }
   });
 
   test("a chat that fails halfway keeps what its earlier pages held", async () => {
@@ -537,7 +568,6 @@ describe("keyword history", () => {
     }
   });
 
-  const room = (count: number) => Array.from({length: count}, (_, index) => ({id: "room" + index + "@c.us"}));
   const talk = (count: number, last = "sample") =>
     Array.from({length: count}, (_, index) => ({id: String(index), body: index === count - 1 ? last : "other"}));
 
