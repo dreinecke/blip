@@ -469,18 +469,49 @@ describe("keyword history", () => {
     expect(result).toEqual({ complete: true, matches: [{chat: chats[500]!.id, index: 0}] });
   });
 
-  test("one failed chat or a repeated page makes the scan incomplete", async () => {
+  test("one failed chat or a stopped session makes the scan incomplete", async () => {
     const { keywordHistory } = await import("./waha");
     const bridge = {
       status: async () => "WORKING",
-      overview: async (_limit: number, offset = 0) => offset ? [] : [{id: "a@c.us"}, {id: "b@c.us"}],
+      overview: async () => [{id: "a@c.us"}, {id: "b@c.us"}],
       messages: async (chat: string) => {
         if (chat === "b@c.us") throw Error("offline");
         return [{id: "one", body: "sample"}];
       },
     };
     expect(await keywordHistory(bridge, ["sample"])).toEqual({complete: false, matches: [{chat: "a@c.us", index: 0}]});
-    expect((await keywordHistory({...bridge, messages: async () => [{id: "same", body: "other"}]}, ["sample"])).complete).toBe(false);
     expect((await keywordHistory({...bridge, status: async () => "STOPPED"}, ["sample"])).complete).toBe(false);
+  });
+
+  test("a page shorter than the one asked for is the last one", async () => {
+    const { keywordHistory } = await import("./waha");
+    const requests: string[] = [];
+    const result = await keywordHistory({
+      status: async () => "WORKING",
+      overview: async (_limit, offset = 0) => {
+        requests.push("chats " + offset);
+        return offset ? [] : [{id: "a@c.us"}];
+      },
+      messages: async (_chat, _limit, {offset = 0} = {}) => {
+        requests.push("messages " + offset);
+        return offset ? [] : [{id: "one", body: "other"}];
+      },
+    }, ["sample"]);
+    expect(requests).toEqual(["chats 0", "messages 0"]);
+    expect(result).toEqual({complete: true, matches: []});
+  });
+
+  test("a gateway that ignores the offset still finishes the scan", async () => {
+    const { keywordHistory } = await import("./waha");
+    const chats = Array.from({length: 500}, (_, index) => ({id: "room" + index + "@c.us"}));
+    const messages = Array.from({length: 200}, (_, index) => ({id: String(index), body: index === 199 ? "Sample" : "other"}));
+    const requests = {overview: 0, messages: 0};
+    const result = await keywordHistory({
+      status: async () => "WORKING",
+      overview: async () => { requests.overview++; return chats; },
+      messages: async (chat) => { requests.messages++; return chat === chats[0]!.id ? messages : messages.slice(0, 199); },
+    }, ["sample", "absent"]);
+    expect(result).toEqual({complete: true, matches: [{chat: chats[0]!.id, index: 0}]});
+    expect(requests).toEqual({overview: 2, messages: 501});
   });
 });

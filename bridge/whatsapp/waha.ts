@@ -519,15 +519,18 @@ const HISTORY_CHATS_PER_PAGE = 500;
 const HISTORY_MESSAGES_PER_PAGE = 200;
 const CONCURRENT_CHAT_SCANS = 10;
 
-async function* historyPages<T>(load: (offset: number) => Promise<T[]>, identity: (row: T) => string) {
+async function* historyPages<T>(load: (offset: number, limit: number) => Promise<T[]>, identity: (row: T) => string, rowsPerPage: number) {
   const seen = new Set<string>();
   for (let offset = 0; ; ) {
-    const rows = await load(offset);
+    const rows = await load(offset, rowsPerPage);
     if (!rows.length) return;
     const first = identity(rows[0]!);
-    if (!first || seen.has(first)) throw new Error("History page did not advance");
+    if (!first) throw new Error("Missing history identity");
+    const gatewayIgnoredOffset = seen.has(first);
+    if (gatewayIgnoredOffset) return;
     seen.add(first);
     yield rows;
+    if (rows.length < rowsPerPage) return;
     offset += rows.length;
   }
 }
@@ -538,8 +541,9 @@ async function chatMatches(source: HistorySource, row: WaChatSummary, needles: s
   if (isSkippableChat(chat)) return [];
   const hits = new Set<number>();
   const pages = historyPages(
-    offset => source.messages(chat, HISTORY_MESSAGES_PER_PAGE, {offset}),
+    (offset, limit) => source.messages(chat, limit, {offset}),
     message => String(message.id || ""),
+    HISTORY_MESSAGES_PER_PAGE,
   );
   for await (const rows of pages) {
     for (const message of rows) {
@@ -554,7 +558,7 @@ async function chatMatches(source: HistorySource, row: WaChatSummary, needles: s
 }
 
 async function* historyBatches(source: HistorySource, needles: string[]) {
-  const pages = historyPages(offset => source.overview(HISTORY_CHATS_PER_PAGE, offset), chatId);
+  const pages = historyPages((offset, limit) => source.overview(limit, offset), chatId, HISTORY_CHATS_PER_PAGE);
   for await (const rows of pages) {
     for (let start = 0; start < rows.length; start += CONCURRENT_CHAT_SCANS) {
       const batch = rows.slice(start, start + CONCURRENT_CHAT_SCANS);
