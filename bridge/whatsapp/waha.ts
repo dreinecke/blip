@@ -408,23 +408,26 @@ export class Waha {
     return String(body?.status || "UNKNOWN");
   }
 
-  async overview(limit: number): Promise<WaChatSummary[]> {
-    const rows = await this.call(`/api/${this.s}/chats/overview?limit=${limit}&offset=0`);
-    return Array.isArray(rows) ? rows : [];
+  async overview(limit: number, offset = 0): Promise<WaChatSummary[]> {
+    const rows = await this.call(`/api/${this.s}/chats/overview?limit=${limit}&offset=${offset}`);
+    if (!Array.isArray(rows)) throw new Error("Invalid chat overview");
+    return rows;
   }
 
-  async messages(chat: string, limit: number, opts: { sinceStamp?: string; inboundOnly?: boolean; media?: boolean } = {}): Promise<WaMessage[]> {
+  async messages(chat: string, limit: number, opts: { sinceStamp?: string; inboundOnly?: boolean; media?: boolean; offset?: number } = {}): Promise<WaMessage[]> {
     const q = new URLSearchParams({
       limit: String(limit),
       downloadMedia: opts.media ? "true" : "false",
       sortBy: "timestamp",
       sortOrder: "desc",
     });
+    if (opts.offset !== undefined) q.set("offset", String(opts.offset));
     const since = opts.sinceStamp ? fromStamp(opts.sinceStamp) : 0;
     if (since > 0) q.set("filter.timestamp.gte", String(since));
     if (opts.inboundOnly) q.set("filter.fromMe", "false");
     const rows = await this.call(`/api/${this.s}/chats/${encodeURIComponent(chat)}/messages?${q}`);
-    return Array.isArray(rows) ? rows : [];
+    if (!Array.isArray(rows)) throw new Error("Invalid message list");
+    return rows;
   }
 
   /**
@@ -509,6 +512,61 @@ export class Waha {
     });
     return String(body?.id || body?._data?.Info?.ID || "");
   }
+}
+
+type HistorySource = Pick<Waha, "overview" | "messages" | "status">;
+
+async function* historyPages<T>(load: (offset: number) => Promise<T[]>, identity: (row: T) => string) {
+  const seen = new Set<string>();
+  for (let offset = 0; ; ) {
+    const rows = await load(offset);
+    if (!rows.length) return;
+    const first = identity(rows[0]!);
+    if (!first || seen.has(first)) throw new Error("History page did not advance");
+    seen.add(first);
+    yield rows;
+    offset += rows.length;
+  }
+}
+
+async function chatMatches(source: HistorySource, chat: string, needles: string[]) {
+  const hits = new Set<number>();
+  const pages = historyPages(offset => source.messages(chat, 200, {offset}), row => String(row.id || ""));
+  for await (const rows of pages) {
+    for (const row of rows) {
+      const body = bodyText(row).toLowerCase();
+      needles.forEach((needle, index) => {
+        if (body.includes(needle)) hits.add(index);
+      });
+    }
+    if (hits.size === needles.length) break;
+  }
+  return [...hits].map(index => ({chat, index}));
+}
+
+export async function keywordHistory(source: HistorySource, needles: string[]) {
+  const matches: {chat: string; index: number}[] = [];
+  let complete = true;
+  try {
+    if (await source.status() !== "WORKING") return {complete: false, matches};
+    const pages = historyPages(offset => source.overview(500, offset), chatId);
+    for await (const rows of pages) {
+      for (let i = 0; i < rows.length; i += 10) {
+        const batch = await Promise.allSettled(rows.slice(i, i + 10).map(async row => {
+          const chat = chatId(row);
+          if (!chat) throw new Error("Missing chat identity");
+          return isSkippableChat(chat) ? [] : chatMatches(source, chat, needles);
+        }));
+        for (const result of batch) {
+          if (result.status === "fulfilled") matches.push(...result.value);
+          else complete = false;
+        }
+      }
+    }
+  } catch {
+    complete = false;
+  }
+  return {complete, matches};
 }
 
 // ------------------------------------------------------------------ recent

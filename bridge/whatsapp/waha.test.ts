@@ -454,3 +454,33 @@ describe("attachment resampling", () => {
       .toBe("original");
   });
 });
+
+describe("keyword history", () => {
+  test("finds older messages and later chats beyond both page limits", async () => {
+    const { keywordHistory } = await import("./waha");
+    const chats = Array.from({length: 501}, (_, i) => ({id: "room" + i + "@c.us"}));
+    const messages = Array.from({length: 201}, (_, i) => ({ id: String(i), body: i === 200 ? "Sample" : "other" }));
+    const result = await keywordHistory({
+      status: async () => "WORKING",
+      overview: async (limit, offset = 0) => chats.slice(offset, offset + limit),
+      messages: async (chat, limit, {offset = 0} = {}) => chat === chats[500]!.id
+        ? messages.slice(offset, offset + limit) : [],
+    }, ["sample"]);
+    expect(result).toEqual({ complete: true, matches: [{chat: chats[500]!.id, index: 0}] });
+  });
+
+  test("one failed chat or a repeated page makes the scan incomplete", async () => {
+    const { keywordHistory } = await import("./waha");
+    const bridge = {
+      status: async () => "WORKING",
+      overview: async (_limit: number, offset = 0) => offset ? [] : [{id: "a@c.us"}, {id: "b@c.us"}],
+      messages: async (chat: string) => {
+        if (chat === "b@c.us") throw Error("offline");
+        return [{id: "one", body: "sample"}];
+      },
+    };
+    expect(await keywordHistory(bridge, ["sample"])).toEqual({complete: false, matches: [{chat: "a@c.us", index: 0}]});
+    expect((await keywordHistory({...bridge, messages: async () => [{id: "same", body: "other"}]}, ["sample"])).complete).toBe(false);
+    expect((await keywordHistory({...bridge, status: async () => "STOPPED"}, ["sample"])).complete).toBe(false);
+  });
+});

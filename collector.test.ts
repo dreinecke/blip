@@ -2132,41 +2132,67 @@ describe("spam_keywords auto-hiding", () => {
     const seenCalls: { cmd: string; args: string[]; input: string }[] = [];
     const scan = scanKeywordHistory(["unsubscribe", "ActBlue"], ((cmd: string, args: string[], opts: any) => {
       seenCalls.push({ cmd, args, input: String(opts?.input ?? "") });
-      if (cmd.endsWith("/imsg")) {
-        return {
-          status: 0,
-          stdout: JSON.stringify([
-            msg({ chat: "+15550100094", handle: "+15550100094", from_me: true, text: "Please unsubscribe me" }),
-          ]),
-          stderr: "",
-        };
-      }
-      return {
-        status: 0,
-        stdout: JSON.stringify([
-          msg({ chat: "15550100095@c.us", handle: "15550100095@c.us", from_me: true, text: "Sent ActBlue link earlier" }),
-        ]),
-        stderr: "",
-      };
+      const match = cmd.endsWith("/imsg")
+        ? { chat: "+15551234567", index: 0 }
+        : { chat: "fixture@c.us", index: 1 };
+      return { status: 0, stdout: JSON.stringify({ complete: true, matches: [match] }) };
     }) as any);
 
     expect(scan.complete).toBe(true);
+    expect(seenCalls).toHaveLength(2);
     // Invariant: Phrases travel on stdin only, never argv.
     for (const c of seenCalls) {
+      expect(c.args).toContain("--history");
       expect(c.args.join(" ")).not.toContain("unsubscribe");
       expect(c.args.join(" ")).not.toContain("ActBlue");
     }
     const km = updateKeywordMuted(
-      {},
-      scan.msgs,
+      scan.matches,
+      [],
       [chatRow("15550100096@c.us", "I replied unsubscribe", true)],
       ["ActBlue"],
       cfg,
     );
     expect(km).toEqual({
-      "+15550100094": keywordDigest("unsubscribe"),
-      "15550100095@c.us": keywordDigest("ActBlue"),
+      "+15551234567": keywordDigest("unsubscribe"),
+      "fixture@c.us": keywordDigest("ActBlue"),
       "15550100096@c.us": keywordDigest("unsubscribe"),
     });
   });
+});
+
+test("partial keyword scans retry only unfinished bridges and distrust old arrays", () => {
+  const { scanKeywordHistory, keywordDigest } = require("./collector");
+  const phrase = "sample phrase";
+  const digest = keywordDigest(phrase);
+  const calls: string[] = [];
+  const run = (cmd: string) => {
+    const mac = cmd.endsWith("/imsg");
+    calls.push(mac ? "mac" : "wa");
+    return { status: 0, stdout: JSON.stringify({complete: mac, matches: [{chat: "chat1", index: 0}]}) };
+  };
+  const partial = scanKeywordHistory([phrase], run);
+  expect(partial.complete).toBe(false);
+  expect(partial.matches.chat1).toBe(digest);
+  expect(partial.scannedKeywords).toEqual([]);
+  const retry = scanKeywordHistory([phrase], run, partial.scans);
+  expect(calls).toEqual(["mac", "wa", "wa"]);
+  expect(retry.complete).toBe(false);
+  for (const value of [[], {complete: true}, {complete: true, matches: [{chat: "chat1", index: 1}]}]) {
+    expect(scanKeywordHistory([phrase], () => ({status: 0, stdout: JSON.stringify(value)})).complete).toBe(false);
+  }
+  const done = scanKeywordHistory([phrase], () => ({status: 0, stdout: '{"complete":true,"matches":[]}'}), partial.scans);
+  expect(done.scannedKeywords).toEqual([digest]);
+  expect(JSON.stringify(done.scans)).not.toContain(phrase);
+  expect(scanKeywordHistory([phrase], () => { throw Error("already scanned") }, done.scans).complete).toBe(true);
+});
+
+test("keyword scans migrate away from capped legacy completions and restore only digests", () => {
+  const {keywordDigest} = require("./collector");
+  const file = join(tmp(), "state.json");
+  const digest = keywordDigest("sample");
+  writeFileSync(file, JSON.stringify({scannedKeywords: [digest]}));
+  expect(loadState(file).scannedKeywords ?? []).toEqual([]);
+  writeFileSync(file, JSON.stringify({keywordScans: {imessage: [digest, "sample"], whatsapp: []}}));
+  expect(loadState(file).keywordScans).toEqual({imessage: [digest], whatsapp: []});
 });

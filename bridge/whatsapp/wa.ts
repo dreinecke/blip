@@ -25,7 +25,7 @@ import { loadState } from "../../collector";
 import type { ChatInfo, ImsgMessage } from "../../collector";
 import {
   Waha, chatId, chatName, contactJid, explain, isSkippableChat, isWhatsAppChat,
-  isWhatsAppGroup, loadConfig, recent, toChatInfo, toMessage,
+  isWhatsAppGroup, keywordHistory, loadConfig, recent, toChatInfo, toMessage,
 } from "./waha";
 import type { WaChatSummary } from "./waha";
 
@@ -155,6 +155,13 @@ async function main(): Promise<void> {
         const rawInput = (argv.includes("--stdin")
           ? (await readStdin()).toString("utf8")
           : argOf(argv, "--query")).trim();
+        if (argv.includes("--history")) {
+          const phrases = JSON.parse(rawInput);
+          if (!Array.isArray(phrases) || !phrases.every(p => typeof p === "string" && p.trim().length >= 2))
+            throw new Error("Expected a list of phrases");
+          console.log(JSON.stringify(await keywordHistory(waha, phrases.map(p => p.trim().toLowerCase()))));
+          return;
+        }
         const multi = argv.includes("--multi");
         let needles: string[] = [];
         if (multi) {

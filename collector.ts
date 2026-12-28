@@ -194,6 +194,7 @@ export interface BlipState {
    *  and received conversation history has already been scanned across both
    *  bridges. New phrases trigger a one-time full-history scan. */
   scannedKeywords?: string[];
+  keywordScans?: KeywordScans;
   toasted: string[];   // recent opaque sha256 keys; never message content
 }
 
@@ -281,9 +282,11 @@ export function loadState(path = STATE_PATH): BlipState {
           Object.entries(s.keywordMuted).filter(([k, v]) => k !== "" && typeof v === "string" && /^[0-9a-f]{16}$/.test(v)),
         )
         : {};
-      const scannedKeywords = Array.isArray(s.scannedKeywords)
-        ? s.scannedKeywords.filter((d): d is string => typeof d === "string" && /^[0-9a-f]{16}$/.test(d))
-        : [];
+    const keywordScans = {
+      imessage: validDigests(s.keywordScans?.imessage),
+      whatsapp: validDigests(s.keywordScans?.whatsapp),
+    };
+    const scannedKeywords = keywordScans.imessage.filter(d => keywordScans.whatsapp.includes(d));
     // Invariant: A count-only ledger from an interrupted/experimental build cannot be
     // reconciled for deletions. Reseed it from readMark on the next poll.
     const ledgerComplete = Object.entries(unreadCounts)
@@ -313,6 +316,7 @@ export function loadState(path = STATE_PATH): BlipState {
       pins: validPins(s.pins),
       ...(Object.keys(keywordMuted).length ? { keywordMuted } : {}),
       ...(scannedKeywords.length ? { scannedKeywords } : {}),
+      ...(s.keywordScans ? { keywordScans } : {}),
       // Invariant: Older releases stored ts|chat|text verbatim. Hash legacy entries while      // loading so the next successful save scrubs message bodies from disk.
       toasted: Array.isArray(s.toasted)
         ? s.toasted.filter((k): k is string => typeof k === "string").slice(-200).map(normalizeToastKey)
@@ -974,61 +978,50 @@ export function extractMutePhrases(mute: string[], spamCfg: SpamKeywordsConfig):
   return out;
 }
 
-/**
- * Scan all sent and received message history across both bridges (Mac chat.db
- * via `imsg --json search --stdin` and WhatsApp via `wa.ts --json search
- * --stdin --multi`) for any newly configured mutelist phrases.
- *
- * Phrases travel on stdin only — never argv.
- */
-export function scanKeywordHistory(
-  phrases: string[],
-  runner: typeof spawnSync = spawnSync,
-): { msgs: ImsgMessage[]; complete: boolean } {
-  const clean = phrases.map((p) => p.trim()).filter((p) => p.length >= 2);
-  if (clean.length === 0) return { msgs: [], complete: true };
-  const msgs: ImsgMessage[] = [];
-  let macOk = true;
-  for (const phrase of clean) {
-    const res = runner(`${HOME}/bin/imsg`, ["--json", "search", "--stdin", "200"], {
-      encoding: "utf8",
-      timeout: 20000,
-      maxBuffer: 32 * 1024 * 1024,
-      input: phrase,
-    });
-    if (res.status !== 0) {
-      macOk = false;
-      continue;
-    }
-    try {
-      const parsed = JSON.parse(String(res.stdout ?? ""));
-      if (Array.isArray(parsed)) msgs.push(...(parsed as ImsgMessage[]));
-      else macOk = false;
-    } catch {
-      macOk = false;
-    }
-  }
+type KeywordScans = Record<"imessage" | "whatsapp", string[]>;
 
-  let waOk = true;
-  const b = bridgeFor("@c.us", "query");
-  const waRes = runner(b.cmd, [...b.args, "--json", "search", "--stdin", "--multi", "500"], {
-    encoding: "utf8",
-    timeout: 45000,
-    maxBuffer: 64 * 1024 * 1024,
-    input: JSON.stringify(clean),
-  });
-  if (waRes.status !== 0) {
-    waOk = false;
-  } else {
+function validDigests(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter(d => typeof d === "string" && /^[0-9a-f]{16}$/.test(d)) : [];
+}
+
+function readHistoryMatches(raw: string, phrases: string[], matches: Record<string, string>): boolean {
+  const result = JSON.parse(raw);
+  if (!Array.isArray(result?.matches)) return false;
+  for (const match of result.matches) {
+    if (typeof match?.chat !== "string" || !match.chat || !Number.isInteger(match.index)) return false;
+    const phrase = phrases[match.index];
+    if (!phrase) return false;
+    matches[match.chat] = keywordDigest(phrase);
+  }
+  return result.complete === true;
+}
+
+export function scanKeywordHistory(phrases: string[], runner = spawnSync, previous?: KeywordScans) {
+  const clean = phrases.map(p => p.trim()).filter(p => p.length >= 2);
+  const digests = clean.map(keywordDigest);
+  const matches: Record<string, string> = {};
+  const scans: KeywordScans = {imessage: [], whatsapp: []};
+  for (const bridge of [bridgeFor(""), bridgeFor("@c.us")]) {
+    const source = bridge.source;
+    const prior = previous?.[source] ?? [];
+    // Invariant: One chat can match multiple phrases but stores one digest.
+    // After removal, look again for any remaining reason to hide it.
+    if (prior.every(d => digests.includes(d))) scans[source] = prior;
+    const missing = clean.filter((_, i) => !scans[source].includes(digests[i]!));
+    if (!missing.length) continue;
+    const result = runner(bridge.cmd, [...bridge.args, "--json", "search", "--stdin", "--history"], {
+      encoding: "utf8", timeout: 45000, maxBuffer: 32 * 1024 * 1024,
+      input: JSON.stringify(missing),
+    });
     try {
-      const parsed = JSON.parse(String(waRes.stdout ?? ""));
-      if (Array.isArray(parsed)) msgs.push(...(parsed as ImsgMessage[]));
-      else waOk = false;
+      if (result.status === 0 && readHistoryMatches(String(result.stdout), missing, matches))
+        scans[source] = digests;
     } catch {
-      waOk = false;
+      console.error("Invalid keyword scan response from " + source);
     }
   }
-  return { msgs, complete: macOk && waOk };
+  const scannedKeywords = digests.filter(d => scans.imessage.includes(d) && scans.whatsapp.includes(d));
+  return {matches, scans, scannedKeywords, complete: scannedKeywords.length === digests.length};
 }
 
 function firstMatchingKeyword(text: string, keywords: string[], excludeExact: string[] = []): string | null {
@@ -2192,19 +2185,10 @@ export function collect(deep: boolean, markRead = false, readChat = "", seenTs =
     state.personAliases,
   );
   const allPhrases = extractMutePhrases(mute, spamCfg);
-  const activePhraseDigests = new Set(allPhrases.map(keywordDigest));
-  const priorScanned = new Set((state.scannedKeywords ?? []).filter((d) => activePhraseDigests.has(d)));
-  const unscannedPhrases = allPhrases.filter((p) => !priorScanned.has(keywordDigest(p)));
-  const historyScan = unscannedPhrases.length > 0
-    ? scanKeywordHistory(unscannedPhrases)
-    : { msgs: [] as ImsgMessage[], complete: true };
-  if (historyScan.complete) {
-    for (const p of unscannedPhrases) priorScanned.add(keywordDigest(p));
-  }
-  const scannedKeywords = spamCfg.enabled ? [...priorScanned] : [];
+  const historyScan = scanKeywordHistory(allPhrases, spawnSync, state.keywordScans);
   const keywordMuted = updateKeywordMuted(
-    state.keywordMuted ?? {},
-    [...deduped, ...historyScan.msgs],
+    { ...state.keywordMuted, ...historyScan.matches },
+    deduped,
     rawChats,
     mute,
     spamCfg,
@@ -2328,7 +2312,8 @@ export function collect(deep: boolean, markRead = false, readChat = "", seenTs =
     personAliases: persons,
     pins,
     keywordMuted,
-    scannedKeywords,
+    scannedKeywords: historyScan.scannedKeywords,
+    keywordScans: historyScan.scans,
     toasted: [...state.toasted, ...toast.map((t) => t.key), ...failures.map((f) => f.key),
       ...links.map((l) => l.key), ...codes.map((c) => c.key)],
   });
