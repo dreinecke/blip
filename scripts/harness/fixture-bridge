@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+case "$1" in
+    */wa.ts) shift; rows="$FIXTURE_WHATSAPP" ;;
+    --json) rows="$FIXTURE_IMESSAGE" ;;
+    *) exit 64 ;;
+esac
+[ "$1" = "--json" ] && [ "$2" = "recent" ] || exit 64
+[ "$rows" != offline ] || exit 69
+printf '%s\n' "$rows"

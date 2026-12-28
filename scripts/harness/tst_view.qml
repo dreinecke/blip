@@ -125,6 +125,21 @@ Item {
       compare(view.hostWidget.reads, [])
     }
 
+    function test_partialSnapshotWaitsForBothBridgesBeforeMarkingRead() {
+      view.openThread(view.threads[0])
+      var process = processFor("thread.ts")
+      var snapshot = JSON.parse(process.reply)
+      snapshot.partial = true
+      process.finish(JSON.stringify(snapshot))
+      compare(view.bubbles.length, 2)
+      compare(view.seenTs, "")
+      compare(view.hostWidget.reads.length, 0)
+      view.pushReload()
+      tryCompare(process, "running", true)
+      process.finish(process.reply)
+      compare(view.hostWidget.reads.length, 1)
+    }
+
     function test_failedPeekAndReconnect() {
       view.peeking = true
       view.showThread(view.threads[0])

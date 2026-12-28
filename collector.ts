@@ -155,13 +155,17 @@ export interface GroupInfo {
   participantShortNames?: Record<string, string>;
 }
 
-export interface BlipState {
-  watermark: string;
-  readMark: string;
+interface UnreadLedger {
   /** Exact unread ledger, independent of the bounded preview window. */
   unreadCounts: Record<string, number>;
   /** Oldest outstanding unread timestamp per chat, used to reconcile deletes. */
   unreadOldest: Record<string, string>;
+}
+
+export interface BlipState extends UnreadLedger {
+  watermark: string;
+  readMark: string;
+  memberUnread?: UnreadLedger;
   /** True after the ledger has been seeded from every row after readMark. */
   unreadInitialized: boolean;
   /** Chats positively identified as the self-thread from its twin-row shape. */
@@ -263,20 +267,19 @@ export function normalizeGroups(raw: unknown): Record<string, GroupInfo> {
   return out;
 }
 
+function validUnread(state: Partial<UnreadLedger>): UnreadLedger {
+  const unreadCounts = Object.fromEntries(Object.entries(state.unreadCounts ?? {})
+    .filter(([, n]) => typeof n === "number" && Number.isFinite(n) && n >= 0));
+  const unreadOldest = Object.fromEntries(Object.entries(state.unreadOldest ?? {})
+    .filter(([, ts]) => typeof ts === "string" && ts !== ""));
+  return {unreadCounts, unreadOldest};
+}
+
 export function loadState(path = STATE_PATH): BlipState {
   try {
     const s = JSON.parse(readFileSync(path, "utf8")) as Partial<BlipState>;
     const watermark = typeof s.watermark === "string" ? s.watermark : "";
-    const unreadCounts = s.unreadCounts && typeof s.unreadCounts === "object"
-      ? Object.fromEntries(
-        Object.entries(s.unreadCounts).filter(([, n]) => typeof n === "number" && Number.isFinite(n) && n >= 0),
-      )
-      : {};
-    const unreadOldest = s.unreadOldest && typeof s.unreadOldest === "object"
-      ? Object.fromEntries(
-        Object.entries(s.unreadOldest).filter(([, ts]) => typeof ts === "string" && ts !== ""),
-      )
-      : {};
+    const {unreadCounts, unreadOldest} = validUnread(s);
       const keywordMuted = s.keywordMuted && typeof s.keywordMuted === "object" && !Array.isArray(s.keywordMuted)
         ? Object.fromEntries(
           Object.entries(s.keywordMuted).filter(([k, v]) => k !== "" && typeof v === "string" && /^[0-9a-f]{16}$/.test(v)),
@@ -298,6 +301,8 @@ export function loadState(path = STATE_PATH): BlipState {
       readMark: typeof s.readMark === "string" ? s.readMark : watermark,
       unreadCounts,
       unreadOldest,
+      ...(s.memberUnread?.unreadCounts && s.memberUnread?.unreadOldest
+        ? {memberUnread: validUnread(s.memberUnread)} : {}),
       unreadInitialized: s.unreadInitialized === true && ledgerComplete,
       selfChats: Array.isArray(s.selfChats)
         ? s.selfChats.filter((chat): chat is string => typeof chat === "string")
@@ -2156,15 +2161,8 @@ export function collect(deep: boolean, markRead = false, readChat = "", seenTs =
       if (ts > readMark) readMarks[c] = ts;
     }
   }
-  if (readChat) {
-    // Invariant: Mark through what the user actually SAW (the panel passes the newest    // bubble ts as --seen; it includes a future-dated row when the chat has
-    // one on screen). A message arriving between the click and this run has
-    // ts > seen and stays unread. Fallback without --seen: through now, or
-    // the chat's own future row.
-    const own = chatMax[readChat] ?? "";
-    readMarks[readChat] = seenTs !== "" ? seenTs : (own > nowTs ? own : nowTs);
-  }
-  const readSeen = readChat ? readMarks[readChat]! : "";
+  const own = chatMax[readChat] ?? "";
+  const readSeen = seenTs || (own > nowTs ? own : nowTs);
   // Invariant: Group metadata is ~1000 rows; refresh it only on a deep (panel) fetch and
   // keep the last good copy if the lookup fails.
   const groups = (deep ? bothGroups() : null) ?? state.groups;
@@ -2203,12 +2201,13 @@ export function collect(deep: boolean, markRead = false, readChat = "", seenTs =
   // Invariant: A messenger that did not answer keeps the ledger it had: recomputing it
   // from a window it is absent from zeroes its counts, and a persisted zero
   // is not recoverable from the next window.
+  const previous = state.memberUnread ?? state;
   let exactCounts = keepSilentSources(
     unreadCounts(msgs, state.readMark, state.readMarks, selfChats),
-    state.unreadCounts, fetched.answered);
+    previous.unreadCounts, fetched.answered);
   let exactOldest = keepSilentSources(
     unreadOldest(msgs, state.readMark, state.readMarks, selfChats),
-    state.unreadOldest, fetched.answered);
+    previous.unreadOldest, fetched.answered);
   for (const mChat of muted) {
     delete exactCounts[mChat];
     delete exactOldest[mChat];
@@ -2219,35 +2218,13 @@ export function collect(deep: boolean, markRead = false, readChat = "", seenTs =
     const inWindow = new Set(msgs.map(chatKey));
     const kept = keepCappedUnread(
       exactCounts, exactOldest,
-      state.unreadCounts, state.unreadOldest,
+      previous.unreadCounts, previous.unreadOldest,
       inWindow, visibleLedgerChats(msgs, listed),
     );
     exactCounts = kept.counts;
     exactOldest = kept.oldest;
   }
-  // Invariant: Did THIS run actually turn unread into read for the chat being viewed?
-  // Every poll while a thread is open carries its readChat (that is what keeps
-  // a message landing in the open conversation from flashing unread), so
-  // without this the Mac was told again on every single poll. Each of those
-  // costs an ssh AND pulls Messages to the front, because aiming its menu at
-  // one conversation means opening it — five pushes in one minute, four of
-  // them "nothing unread" (measured, 2026-09-08).
-  let clearedUnread = false;
-  const outstandingBefore = markRead ? { ...exactCounts } : {};
-  if (markRead) {
-    exactCounts = {};
-    exactOldest = {};
-  } else if (readChat) {
-    clearedUnread = (exactCounts[readChat] ?? 0) > 0;
-    delete exactCounts[readChat];
-    delete exactOldest[readChat];
-  }
-  // Invariant: Prune per-thread marks the global mark has overtaken (Codex finding #13):
-  // they no longer affect any count and would otherwise accumulate forever.
-  for (const [chat, ts] of Object.entries(readMarks)) {
-    if (ts <= readMark) delete readMarks[chat];
-  }
-  const windowThreads = buildThreads(msgs, readMark, readMarks, groups, exactCounts);
+  const outstandingBefore = markRead ? exactCounts : {};
   // Algorithm: A shallow poll returns the window's rows; the widget keeps its last
   // complete list in memory (it skips identical assignments anyway).
   const chats = deep ? listed : null;
@@ -2264,24 +2241,37 @@ export function collect(deep: boolean, markRead = false, readChat = "", seenTs =
   const persons = chats ? recomputePersonAliases(chats, state) : state.personAliases;
   const effective = effectiveAliasMap(chatAliases, persons);
   const clearedMembers: string[] = [];
-  if (readChat && clearedUnread) clearedMembers.push(readChat);
-  if (readChat) {
-    for (const a of aliasesOf(effective, readChat)) {
-      if (readSeen > readMark) readMarks[a] = readSeen;   // same prune rule as the canonical
-      // Invariant: An alias carrying the unread counts too: reading the canonical row
-      // cleared it, so the Mac is worth telling — per member, because the
-      // member carrying the unread can sit on another messenger.
-      if ((exactCounts[a] ?? 0) > 0) {
-        clearedUnread = true;
-        clearedMembers.push(a);
+  if (markRead) {
+    exactCounts = {};
+    exactOldest = {};
+  } else if (readChat) {
+    const members = [readChat, ...aliasesOf(effective, readChat)];
+    for (const member of members) {
+      if (fetched.answered?.[sourceFor(member)] === false) continue;
+      if (readSeen <= (readMarks[member] || readMark)) continue;
+      readMarks[member] = readSeen;
+      if (!exactCounts[member] || exactOldest[member]! > readSeen) continue;
+      const remaining = msgs.filter(m => chatKey(m) === member && isUnread(m, readSeen));
+      if (remaining.length) {
+        exactCounts[member] = remaining.length;
+        exactOldest[member] = minTs(remaining, "");
+        continue;
       }
-      delete exactCounts[a];
-      delete exactOldest[a];
+      // Invariant: A remote read covers the entire chat. Never push past a newer unseen row.
+      clearedMembers.push(member);
+      delete exactCounts[member];
+      delete exactOldest[member];
     }
   }
+  for (const [chat, ts] of Object.entries(readMarks)) {
+    if (ts <= readMark) delete readMarks[chat];
+  }
+  const memberUnread = {unreadCounts: exactCounts, unreadOldest: exactOldest};
+  const windowThreads = buildThreads(msgs, readMark, readMarks, groups, exactCounts);
   exactCounts = foldChatRecord(exactCounts, effective, (a, b) => a + b);
   exactOldest = foldChatRecord(exactOldest, effective, (a, b) => (a < b ? a : b));
   const foldedWindow = foldThreadAliases(windowThreads, effective);
+  for (const thread of foldedWindow) thread.unread = exactCounts[thread.chat] ?? 0;
   const threads = chats ? mergeChats(foldedWindow, chats, groups, exactCounts, effective) : applyPins(foldedWindow, pins);
   const toast = selectToasts(msgs, state.watermark, loadAllowlist(), state.toasted);
   const failures = selectFailures(fetched.msgs, state.toasted, nowTs);
@@ -2304,6 +2294,7 @@ export function collect(deep: boolean, markRead = false, readChat = "", seenTs =
     readMark: state.readMark === "" ? highestNow : readMark,
     unreadCounts: exactCounts,
     unreadOldest: exactOldest,
+    ...(Object.keys(memberUnread.unreadCounts).some(chat => effective[chat]) ? {memberUnread} : {}),
     unreadInitialized: true,
     selfChats,
     readMarks,
@@ -2335,7 +2326,6 @@ export function collect(deep: boolean, markRead = false, readChat = "", seenTs =
     }
     pushReads(pushReadPlans(readPush, {
       markRead,
-      readChat,
       members: readChat ? [readChat, ...aliasesOf(effective, readChat)] : [],
       cleared: clearedMembers,
       waOutstanding: [...new Set(waOutstanding)].slice(0, 40),

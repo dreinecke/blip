@@ -786,6 +786,7 @@ describe("loadThread across a person fold", () => {
     expect(r.ok).toBe(true);
     expect(r.online).toBe(true);
     expect(r.bubbles).toHaveLength(1);
+    expect(r.partial).toBe(true);
   });
 
   test("every bridge down still reports offline once, not once per member", () => {

@@ -1606,6 +1606,7 @@ FocusScope {
               if (list[k].pending === true) continue
               var ts = String(list[k].ts || ""); if (ts > seen) seen = ts
             }
+            if (d.partial === true) seen = ""
             // Invariant: thread.ts hands back the sends it is still waiting on for this
             // chat; keep asking for a few seconds, then leave it to the next
             // ordinary reload (the bubble stays up either way).

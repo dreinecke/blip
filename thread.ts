@@ -120,6 +120,7 @@ export interface PendingSend {
 
 export interface ThreadOutput {
   ok: boolean;
+  partial?: boolean;
   online: boolean;
   error: string;
   bubbles: Bubble[];
@@ -577,7 +578,7 @@ export function loadThread(
     };
   }
   const msgs = selectThread(rows, chat, group, limit, state.selfChats, effective);
-  return { ok: true, online: true, error: "", bubbles: decorate(msgs, today, formats) };
+  return { ok: true, online: true, partial: sawUnreachable || error !== "", error: "", bubbles: decorate(msgs, today, formats) };
 }
 
 /**
