@@ -60,6 +60,72 @@ Item {
       compare(view.pendingSends[0].chat, view.active.chat)
     }
 
+    function test_sendResultDoesNotDependOnEventOrder_data() {
+      return [
+        {tag: "streams first", exitFirst: false},
+        {tag: "exit first", exitFirst: true}
+      ]
+    }
+
+    function test_sendResultDoesNotDependOnEventOrder(order) {
+      var results = []
+      view.outbox.completed.connect(function(job, error) { results.push(error) })
+      view.openThread({chat: "+15551234567"})
+      tryCompare(view, "rendered", true)
+
+      view.setDraft("/fixture/file")
+      view.composeEditor.text = "caption"
+      view.send()
+      var file = processFor("send-file.ts")
+      file.exitFirst = order.exitFirst
+      file.finish('{"ok":true}')
+      tryCompare(results, "length", 1)
+      compare(results[0], "")
+      compare(view.draftPath, "")
+      compare(view.composeEditor.text, "")
+
+      view.setDraft("/fixture/file")
+      view.send()
+      view.composeEditor.text = "words"
+      file.finish('{"ok":false,"error":"no such file"}')
+      tryCompare(results, "length", 2)
+      compare(results[1], "no such file")
+      compare(view.draftPath, "/fixture/file")
+
+      view.clearDraft()
+      view.send()
+      view.composeEditor.text = "more words"
+      view.send()
+      file.finish("", 1, "refused by the bridge")
+      tryCompare(results, "length", 3)
+      compare(results[2], "refused by the bridge")
+      tryCompare(file, "input", "more words")
+      file.finish("", 0)
+      tryCompare(results, "length", 4)
+      compare(results[3], "")
+    }
+
+    function test_threadLoadsWhenTheExitArrivesFirst() {
+      view.openThread(view.threads[0])
+      var process = processFor("thread.ts")
+      process.exitFirst = true
+      process.finish(process.reply)
+      tryCompare(view, "rendered", true)
+      compare(view.bubbles.length, 2)
+      compare(view.note, "")
+    }
+
+    function test_nextThreadLoadWaitsForTheLastOutput() {
+      view.openThread(view.threads[0])
+      var process = processFor("thread.ts")
+      process.exitFirst = true
+      process.finish(process.reply)
+      view.pushReload()
+      compare(process.running, false)
+      tryCompare(process, "running", true)
+      verify(view.rendered)
+    }
+
     function test_reattachedFileSurvivesEarlierCompletion() {
       view.openThread({chat: "+15551234567"})
       tryCompare(view, "rendered", true)

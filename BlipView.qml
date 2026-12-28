@@ -634,11 +634,11 @@ FocusScope {
 
   function requestThreadLoad(chat) {
     pendingThreadChat = String(chat || "")
-    if (!threadProc.running) startNextThreadLoad()
+    startNextThreadLoad()
   }
 
   function startNextThreadLoad() {
-    if (threadProc.running || pendingThreadChat === "") return
+    if (threadProc.running || !threadProc.finished || pendingThreadChat === "") return
     threadRunningChat = pendingThreadChat
     pendingThreadChat = ""
     root.threadPendingRevision = root.pendingRevision

@@ -7,6 +7,7 @@ Item {
   id: proc
   property var command: []
   property bool automatic: true
+  property bool exitFirst: false
   property string input: ""
   property bool running: false
   property bool stdinEnabled: false
@@ -17,12 +18,26 @@ Item {
   signal started()
   signal exited(int exitCode, int exitStatus)
   onAutomaticChanged: if (!automatic) respond.stop()
-  function finish(output, code, error) {
-    respond.stop()
+  function endStreams(output, error) {
     if (stdout) { stdout.text = output; stdout.streamFinished() }
     if (stderr) { stderr.text = error || ""; stderr.streamFinished() }
-    running = false
+  }
+  function reportExit(code) {
     exited(code || 0, 0)
+    running = false
+  }
+  // Quickshell 0.3.2 ends both streams before it reports the exit.
+  function finish(output, code, error) {
+    respond.stop()
+    if (!exitFirst) {
+      endStreams(output, error)
+      reportExit(code)
+      return
+    }
+    reportExit(code)
+    lateStreams.output = output
+    lateStreams.error = error || ""
+    lateStreams.restart()
   }
   function scriptTail() { return String((command || [])[1] || "").split("/").pop() }
   function write(data) {
@@ -46,6 +61,13 @@ Item {
       reply = ""
     }
     if (automatic) respond.restart()
+  }
+  Timer {
+    id: lateStreams
+    property string output: ""
+    property string error: ""
+    interval: 30
+    onTriggered: proc.endStreams(output, error)
   }
   Timer {
     id: respond
