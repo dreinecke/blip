@@ -464,38 +464,20 @@ Item {
                               root.activeReadChat(), root.activeSeenTs())
   }
 
-  property bool watchAlive: false
-  property int watchFails: 0
-  Process {
+  readonly property bool watchAlive: watchProc.alive
+  readonly property bool waWatchAlive: waWatchProc.alive
+  readonly property string waScript:
+    decodeURIComponent(Qt.resolvedUrl("bridge/whatsapp/wa.ts").toString().replace(/^file:\/\//, ""))
+
+  BridgeWatcher {
     id: watchProc
     command: [root.home + "/bin/imsg", "watch"]
-    running: true
-    // Invariant: arm liveness at START: a watcher that hangs before "ready" was never
-    // killed or restarted (war room #20)
-    onStarted: watchLiveness.restart()
-    stdout: SplitParser {
-      onRead: function(line) {
-        var l = String(line).trim()
-        watchLiveness.restart()
-        if (l === "ready") { root.watchAlive = true; root.watchFails = 0; return }
-        if (l === "hb") return
-        pingDebounce.restart()
-      }
-    }
-    onExited: {
-      root.watchAlive = false
-      watchLiveness.stop()
-      root.watchFails = Math.min(root.watchFails + 1, 5)
-      watchRestart.restart()
-    }
+    onChanged: pingDebounce.restart()
   }
-  // Invariant: the server heartbeats every ~30 s; 90 s of total silence means a
-  // half-open ssh channel — kill it so the restart path (and the fast poll)
-  // takes over instead of trusting a dead pipe forever.
-  Timer {
-    id: watchLiveness
-    interval: 90000
-    onTriggered: { watchProc.running = false }
+  BridgeWatcher {
+    id: waWatchProc
+    command: ["bun", root.waScript, "watch"]
+    onChanged: pingDebounce.restart()
   }
   Timer {
     id: pingDebounce
@@ -511,50 +493,6 @@ Item {
       if (w && w.visible === true && typeof w.pushReload === "function")
         w.pushReload()
     }
-  }
-  property bool waWatchAlive: false
-  property int waWatchFails: 0
-  readonly property string waScript:
-    decodeURIComponent(Qt.resolvedUrl("bridge/whatsapp/wa.ts").toString().replace(/^file:\/\//, ""))
-  Process {
-    id: waWatchProc
-    command: ["bun", root.waScript, "watch"]
-    running: true
-    onStarted: waWatchLiveness.restart()
-    stdout: SplitParser {
-      onRead: function(line) {
-        var l = String(line).trim()
-        waWatchLiveness.restart()
-        if (l === "ready") { root.waWatchAlive = true; root.waWatchFails = 0; return }
-        if (l === "hb") return
-        pingDebounce.restart()
-      }
-    }
-    onExited: {
-      root.waWatchAlive = false
-      waWatchLiveness.stop()
-      root.waWatchFails = Math.min(root.waWatchFails + 1, 5)
-      waWatchRestart.restart()
-    }
-  }
-  Timer {
-    id: waWatchLiveness
-    interval: 90000
-    onTriggered: { waWatchProc.running = false }
-  }
-  Timer {
-    id: waWatchRestart
-    interval: 8000 * Math.pow(2, root.waWatchFails)
-    onTriggered: waWatchProc.running = true
-  }
-
-  Timer {
-    id: watchRestart
-    // Algorithm: exponential backoff on consecutive failures (8s → 128s cap): a Mac
-    // that is off for the night must not eat an ssh probe every 8 seconds.
-    // Any successful "ready" resets the ladder.
-    interval: 8000 * Math.pow(2, root.watchFails)
-    onTriggered: watchProc.running = true
   }
 
   Process {

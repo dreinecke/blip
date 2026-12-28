@@ -179,31 +179,33 @@ FocusScope {
    *  leave half a master margin to the panel's border. */
   readonly property real sideGutter: root.splitView ? Style.space(18) : root.halfMargin
 
-  // Invariant: The header buttons carry their name, and PanelActionButton is square by
-  // default, so each is measured by a TextMetrics of the same font and given
-  // that width plus `buttonPadding` — the label decides the size, not a number
-  // typed in. FORK (Dave, 2026-09-14): the names are short so three of them fit
-  // the header without crowding it, and the padding is stated once here rather
-  // than repeated beside each button.
-  TextMetrics {
-    id: markAllMetrics
-    font.family: root.fontFamily; font.pixelSize: root.fontCaption
-    text: "\u{F012C} Mark All"
-  }
-  TextMetrics {
-    id: newMsgMetrics
-    font.family: root.fontFamily; font.pixelSize: root.fontCaption
-    text: "\u{F0415} New"
-  }
-  TextMetrics {
-    id: openAppMetrics
-    font.family: root.fontFamily; font.pixelSize: root.fontCaption
-    text: "\u{F03CC} App"
+  component HeaderButton: PanelActionButton {
+    id: button
+    fontSize: root.fontCaption
+    fontFamily: root.fontFamily
+    bordered: true
+    foreground: root.foreground
+    hoverColor: root.accent
+    Layout.preferredHeight: size
+    Layout.preferredWidth: metrics.width + root.masterMargin + root.halfMargin
+    TextMetrics {
+      id: metrics
+      text: button.iconText
+      font.family: button.fontFamily
+      font.pixelSize: button.fontSize
+    }
   }
 
-  // Invariant: Inner padding either side of a button's label, together: one and a half
-  // masters, so a two-word label still has clear air beside its border.
-  readonly property real buttonPadding: root.masterMargin + root.halfMargin
+  component ScrollArea: MouseArea {
+    signal scrolled(real delta)
+    anchors.fill: parent
+    z: -1
+    acceptedButtons: Qt.NoButton
+    onWheel: function(wheel) {
+      scrolled(wheel.pixelDelta.y !== 0 ? wheel.pixelDelta.y * 3.0 : wheel.angleDelta.y * 4.5)
+      wheel.accepted = true
+    }
+  }
 
   readonly property string muteScript:
     decodeURIComponent(Qt.resolvedUrl("mute.ts").toString().replace(/^file:\/\//, ""))
@@ -305,10 +307,7 @@ FocusScope {
     var out = shareDir + "/qr-" + Date.now() + ".png"
     qrProc.outFile = out
     qrProc.command = ["sh", "-c", 'mkdir -p "$1" && chmod 700 "$1" && umask 077 && exec qrencode -o "$2" -s 6 -m 2 -l M', "blip", shareDir, out]
-    qrProc.stdinEnabled = true
-    qrProc.running = true
-    qrProc.write(u)
-    qrProc.stdinEnabled = false
+    qrProc.startWithInput(u)
   }
   function closeShare() { shareUrl = ""; shareQr = ""; shareUrls = [] }
   /** First http(s) URL in a string, or "" — mirrors collector.firstUrl. */
@@ -369,19 +368,16 @@ FocusScope {
     var u = shareUrl; closeShare()
     var f = shareDir + "/share-" + Date.now() + ".txt"
     sendShareProc.command = ["sh", "-c", 'mkdir -p "$1" && chmod 700 "$1" && umask 077 && cat > "$2" && exec systemd-run --user --quiet --collect localsend --headless send "$2"', "blip", shareDir, f]
-    sendShareProc.stdinEnabled = true
-    sendShareProc.running = true
-    sendShareProc.write(u)
-    sendShareProc.stdinEnabled = false
+    sendShareProc.startWithInput(u)
     note = "sent to LocalSend"
     noteTimer.restart()
   }
-  Process {
+  InputProcess {
     id: qrProc
     property string outFile: ""
     onExited: function(code) { if (code === 0 && root.shareUrl !== "") root.shareQr = "file://" + outFile }
   }
-  Process { id: sendShareProc }
+  InputProcess { id: sendShareProc }
 
   property var active: null          // selected thread object, null = list view
   property var bubbles: []           // decorated messages for `active` (see thread.ts)
@@ -651,10 +647,7 @@ FocusScope {
     if (pending.length) {
       // Invariant: In-flight sends ride stdin (message text never in argv) so their
       // bubbles survive the reload until the Mac has the row.
-      threadProc.stdinEnabled = true
-      threadProc.running = true
-      threadProc.write(JSON.stringify(pending))
-      threadProc.stdinEnabled = false
+      threadProc.startWithInput(JSON.stringify(pending))
     } else {
       threadProc.running = true
     }
@@ -854,12 +847,9 @@ FocusScope {
     previewProc.url = previewQueue.shift()
     // Invariant: The URL is message content: stdin, never argv (Astra #6).
     previewProc.command = ["bun", root.previewScript, "--stdin"]
-    previewProc.stdinEnabled = true
-    previewProc.running = true
-    previewProc.write(previewProc.url)
-    previewProc.stdinEnabled = false
+    previewProc.startWithInput(previewProc.url)
   }
-  Process {
+  InputProcess {
     id: previewProc
     property string url: ""
     stdout: StdioCollector {
@@ -1130,10 +1120,7 @@ FocusScope {
     // Invariant: The recency map names every conversation you have. argv is world-readable
     // through `ps`, so it goes on stdin — the same rule message text follows.
     contactProc.command = ["bun", root.contactScript, q, "--recency-stdin"]
-    contactProc.stdinEnabled = true
-    contactProc.running = true
-    contactProc.write(root.threadRecencyJson())
-    contactProc.stdinEnabled = false
+    contactProc.startWithInput(root.threadRecencyJson())
   }
   function acceptNewField() {
     var q = newFieldQuery()
@@ -1305,10 +1292,7 @@ FocusScope {
     // Invariant: The query is message text once a sentence is pasted in: it rides the
     // same stdin payload as the sidebar identities, never argv (Astra B#2).
     searchProc.command = ["bun", root.searchScript, "--stdin", "40"]
-    searchProc.stdinEnabled = true
-    searchProc.running = true
-    searchProc.write(JSON.stringify({ query: q, threads: JSON.parse(threadIdentitiesJson()) }))
-    searchProc.stdinEnabled = false
+    searchProc.startWithInput(JSON.stringify({ query: q, threads: JSON.parse(threadIdentitiesJson()) }))
   }
 
   /** Push ping while this conversation is open: reload its bubbles now,
@@ -1437,10 +1421,7 @@ FocusScope {
       // Invariant: caption on stdin — never in this process's argv (audit #4, war room #1/#13)
       fileSendProc.command = ["bun", root.sendFileScript, fileTarget, draftPath, "--caption-stdin"]
         .concat(/^(SMS|RCS)$/i.test(String(root.active.service || "")) ? ["--service", String(root.active.service).toUpperCase()] : [])
-      fileSendProc.stdinEnabled = true
-      fileSendProc.running = true
-      fileSendProc.write(trimmed !== "" ? text : "")
-      fileSendProc.stdinEnabled = false
+      fileSendProc.startWithInput(trimmed !== "" ? text : "")
       return
     }
 
@@ -1519,14 +1500,11 @@ FocusScope {
     // Invariant: Body on STDIN (--text-stdin), never argv: argv is readable by every
     // process on this machine and travels through ssh into the Mac's ps.
     sendProc.command = root.bridgeArgv(job.chat, "send").concat(job.target).concat(["--yes", "--text-stdin", "--keep-dashes"])
-    sendProc.stdinEnabled = true
-    sendProc.running = true
-    sendProc.write(job.text)
-    sendProc.stdinEnabled = false
+    sendProc.startWithInput(job.text)
   }
 
   property string copyFeedback: ""
-  Process {
+  InputProcess {
     id: copyProc
     onExited: function(code, status) {
       copyTimeout.stop()
@@ -1551,10 +1529,7 @@ FocusScope {
     copyFeedbackTimer.stop()
     copyTimeout.restart()
     copyProc.command = ["/usr/bin/wl-copy"]
-    copyProc.stdinEnabled = true
-    copyProc.running = true
-    copyProc.write(t)
-    copyProc.stdinEnabled = false
+    copyProc.startWithInput(t)
   }
   Timer { id: noteTimer; interval: 1500; onTriggered: if (root.note === "copied" || root.note === "sent to LocalSend") root.note = "" }
 
@@ -1578,7 +1553,7 @@ FocusScope {
     return Qt.formatDate(at, date)
   }
 
-  Process {
+  InputProcess {
     id: threadProc
     stdout: StdioCollector {
       onStreamFinished: {
@@ -1662,7 +1637,7 @@ FocusScope {
     }
   }
 
-  Process {
+  InputProcess {
     id: sendProc
     property string lastErr: ""
     // Invariant: imsg-send says WHY it refused (too long, not authorized, no SMS chat) on
@@ -1783,7 +1758,7 @@ FocusScope {
   }
 
   // Invariant: File send via send-file.ts (target resolution + stdin transfer live there).
-  Process {
+  InputProcess {
     id: fileSendProc
     stdout: StdioCollector {
       onStreamFinished: {
@@ -1815,7 +1790,7 @@ FocusScope {
   }
 
 
-  Process {
+  InputProcess {
     id: contactProc
     property int seq: 0
     onStarted: seq = root.contactSeq
@@ -1842,7 +1817,7 @@ FocusScope {
     }
   }
 
-  Process {
+  InputProcess {
     id: searchProc
     property int seq: 0
     onStarted: seq = root.searchSeq
@@ -2187,43 +2162,22 @@ FocusScope {
           }
           trailingControl: RowLayout {
             spacing: Style.space(8)
-            PanelActionButton {
+            HeaderButton {
               id: markAllBtn
               visible: root.online && root.listShowing && root.unread > 0
                        && !root.searchShowing && !root.newMode
-              iconText: markAllMetrics.text
-              fontSize: root.fontCaption
+              iconText: "\u{F012C} Mark All"
               tooltipText: "Here only — your phone keeps its own badge"
-              bordered: true
-              foreground: root.foreground
-              hoverColor: root.accent
-              fontFamily: root.fontFamily
-              Layout.preferredWidth: markAllMetrics.width + root.buttonPadding
-              Layout.preferredHeight: size
               onClicked: root.markAllRead()
             }
-            PanelActionButton {
+            HeaderButton {
               visible: root.online && !root.newMode && !root.searchShowing
-              iconText: newMsgMetrics.text
-              fontSize: root.fontCaption
-              bordered: true
-              foreground: root.foreground
-              hoverColor: root.accent
-              fontFamily: root.fontFamily
-              Layout.preferredWidth: newMsgMetrics.width + root.buttonPadding
-              Layout.preferredHeight: size
+              iconText: "\u{F0415} New"
               onClicked: root.startNew()
             }
-            PanelActionButton {
+            HeaderButton {
               visible: root.online && !root.splitView
-              iconText: openAppMetrics.text
-              fontSize: root.fontCaption
-              bordered: true
-              foreground: root.foreground
-              hoverColor: root.accent
-              fontFamily: root.fontFamily
-              Layout.preferredWidth: openAppMetrics.width + root.buttonPadding
-              Layout.preferredHeight: size
+              iconText: "\u{F03CC} App"
               onClicked: root.openApp()
             }
           }
@@ -2255,28 +2209,10 @@ FocusScope {
           interactive: contentHeight > height
           ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
-          // Invariant: Wheel scrolling is DIRECT, 1:1 — no animation. Two animated
-          // schemes (restarted easing, SmoothedAnimation chase) both fought
-          // the MX Master's hi-res event flood and felt broken; hi-res
-          // wheels are smooth by HARDWARE, so applying each delta
-          // immediately is what a browser does and what reads as smooth.
-          // The handler owns the event outright so the Flickable's own
-          // wheel path can never double-apply it.
-          // MouseArea.onWheel, NOT WheelHandler: instrumentation proved the
-          // WheelHandler never received a single event on this stack — every
-          // "stride" tweak was a placebo and the Flickable's native kinetic
-          // path (the decaying one) was doing the scrolling. Omarchy's own
-          // panels use MouseArea.onWheel; it works. NoButton + z:-1 so it
-          // never steals clicks/hover from the rows above it.
-          MouseArea {
-            anchors.fill: parent
-            z: -1
-            acceptedButtons: Qt.NoButton
-            onWheel: function(wheel) {
-              var d = wheel.pixelDelta.y !== 0 ? wheel.pixelDelta.y * 3.0 : wheel.angleDelta.y * 4.5
+          ScrollArea {
+            onScrolled: function(delta) {
               var max = Math.max(0, threadFlick.contentHeight - threadFlick.height)
-              threadFlick.contentY = Math.max(0, Math.min(max, threadFlick.contentY - d))
-              wheel.accepted = true
+              threadFlick.contentY = Math.max(0, Math.min(max, threadFlick.contentY - delta))
             }
           }
 
@@ -3097,30 +3033,8 @@ FocusScope {
             Qt.callLater(root.pushReload)
           }
 
-          // Invariant: Wheel scrolling is DIRECT, 1:1 — no animation. Two animated
-          // schemes (restarted easing, SmoothedAnimation chase) both fought
-          // the MX Master's hi-res event flood and felt broken; hi-res
-          // wheels are smooth by HARDWARE, so applying each delta
-          // immediately is what a browser does and what reads as smooth.
-          // The handler owns the event outright so the Flickable's own
-          // wheel path can never double-apply it.
-          // MouseArea.onWheel, NOT WheelHandler: instrumentation proved the
-          // WheelHandler never received a single event on this stack — every
-          // "stride" tweak was a placebo and the Flickable's native kinetic
-          // path (the decaying one) was doing the scrolling. Omarchy's own
-          // panels use MouseArea.onWheel; it works. NoButton + z:-1 so it
-          // never steals clicks/hover from the rows above it.
-          MouseArea {
-            anchors.fill: parent
-            z: -1
-            acceptedButtons: Qt.NoButton
-            onWheel: function(wheel) {
-              var d = wheel.pixelDelta.y !== 0 ? wheel.pixelDelta.y * 3.0 : wheel.angleDelta.y * 4.5
-              // Invariant: the wheel bypasses Flickable movement signals — the helper
-              // maintains the bottom-stick too
-              root.scrollConversation(-d)
-              wheel.accepted = true
-            }
+          ScrollArea {
+            onScrolled: delta => root.scrollConversation(-delta)
           }
 
           // Invariant: The bubble cursor: one translucent band behind the selected row,

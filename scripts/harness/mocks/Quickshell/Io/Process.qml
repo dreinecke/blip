@@ -6,6 +6,8 @@ import "Fixture.mjs" as Fixture
 Item {
   id: proc
   property var command: []
+  property bool automatic: true
+  property string input: ""
   property bool running: false
   property bool stdinEnabled: false
   property string lastErr: ""
@@ -16,12 +18,15 @@ Item {
   signal exited(int exitCode, int exitStatus)
   function scriptTail() { return String((command || [])[1] || "").split("/").pop() }
   function write(data) {
+    if (!running || !stdinEnabled) throw new Error("stdin is not open")
+    input += String(data)
     // names the process so assertions can bind the message text to the SEND's
     // stdin, not to the spellchecker's (which also writes the compose text).
     console.error("MOCK stdin→" + scriptTail() + ": " + String(data))
   }
   onRunningChanged: {
     if (!running) return
+    input = ""
     started()
     var argv = command || []
     var script = String(argv[1] || "")
@@ -32,7 +37,7 @@ Item {
     } else {
       reply = ""
     }
-    respond.restart()
+    if (automatic) respond.restart()
   }
   Timer {
     id: respond

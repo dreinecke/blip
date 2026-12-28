@@ -810,7 +810,7 @@ describe("the contact graph never rides argv", () => {
     // readable by any process here through `ps` — the same reason message text
     // has never travelled that way.
     expect(panelSrc).toContain('"--recency-stdin"');
-    expect(panelSrc).toContain("contactProc.write(root.threadRecencyJson())");
+    expect(panelSrc).toContain("contactProc.startWithInput(root.threadRecencyJson())");
     expect(panelSrc).not.toContain("root.contactScript, q, threadRecencyJson()");
   });
 

@@ -93,7 +93,7 @@ describe("QML safety invariants", () => {
     expect(panel).toContain("root.bubbles = root.appendPendingBubble(root.bubbles, text, stamp, localId)");
     expect(panel).toContain("root.pendingSends = root.pendingSends.concat([{ chat: chat, text: text, ts: stamp, localId: localId }])");
     expect(panel).toContain('"--pending-stdin"');
-    expect(panel).toContain("threadProc.write(JSON.stringify(pending))");
+    expect(panel).toContain("threadProc.startWithInput(JSON.stringify(pending))");
     expect(panel).toContain("root.failPending(completedChat, completedId, reason, completedText, completedStamp)");
     expect(panel).toContain('modelData.pending === true ? "Sending…"');
     // Invariant: the read watermark never takes a pending bubble's local-clock stamp
@@ -102,7 +102,7 @@ describe("QML safety invariants", () => {
 
   test("message text leaves this machine on stdin, never in argv (audit #4)", () => {
     expect(panel).toContain('"--text-stdin"');
-    expect(panel).toContain("sendProc.write(job.text)");
+    expect(panel).toContain("sendProc.startWithInput(job.text)");
     expect(panel).not.toContain('["--yes", "--", text]');
   });
 
@@ -137,9 +137,10 @@ describe("QML safety invariants", () => {
     // that used to repeat the action is gone. What must not come back is a KEY
     // in one: SUPER+M is an optional binding from the README, and Omarchy's
     // own tooltips name no keys.
-    expect(panel).toContain("iconText: openAppMetrics.text");
+    expect(panel).toContain("text: button.iconText");
+    expect(panel.match(/HeaderButton \{/g)).toHaveLength(3);
     // Invariant: The shell's own icon set (Nerd Font Material), not an emoji.
-    expect(panel).toContain('text: "\\u{F03CC} App"');
+    expect(panel).toContain('iconText: "\\u{F03CC} App"');
     expect(panel).not.toContain('tooltipText: "SUPER+M"');
   });
 
@@ -171,8 +172,8 @@ describe("QML safety invariants", () => {
 
   test("share sheet: right-click a link, URL on stdin, never argv", () => {
     expect(panel).toContain("function openShare(u, auto)");
-    expect(panel).toContain("qrProc.write(u)");
-    expect(panel).toContain("sendShareProc.write(u)");
+    expect(panel).toContain("qrProc.startWithInput(u)");
+    expect(panel).toContain("sendShareProc.startWithInput(u)");
     expect(panel).toContain('localsend --headless send "$2"');
     expect(panel).toContain('onTapped: root.openShare(String(linkCard.link.url || ""))');
     expect(panel).toContain('if (shareUrl !== "") { closeShare(); return true }');
@@ -288,7 +289,7 @@ describe("QML safety invariants", () => {
     expect(panel).toContain("function conversationHits");
     expect(panel).toContain("id: searchWatch");
     expect(panel).toContain("function threadIdentitiesJson");
-    expect(panel).toContain("searchProc.write(JSON.stringify({ query: q, threads: JSON.parse(threadIdentitiesJson()) }))");
+    expect(panel).toContain("searchProc.startWithInput(JSON.stringify({ query: q, threads: JSON.parse(threadIdentitiesJson()) }))");
     expect(panel).toContain("onAccepted: root.acceptSearchField()");
   });
 
@@ -431,7 +432,7 @@ describe("QML safety invariants", () => {
     // Invariant: Two writers of flick.contentY would drift on the bottom-stick, which
     // gates the deferred push reload; the wheel handler must go through it.
     expect(qmlFunction("scrollConversation")).toContain("flick.stick = flick.contentY >= max - 4");
-    expect(panel).toContain("root.scrollConversation(-d)");
+    expect(panel).toContain("root.scrollConversation(-delta)");
     expect(panel.split("flick.stick = flick.contentY >= max - 4").length - 1).toBe(1);
     expect(panel).not.toContain("var atLineStart");
     expect(panel).not.toContain("conversationStep");
@@ -718,7 +719,7 @@ test("follower bars forward right/middle clicks to the leader", () => {
 // Invariant: A URL out of a message is message content: stdin to the preview fetcher, never argv.
 test("link preview URLs never ride argv", () => {
   expect(panel).toContain('["bun", root.previewScript, "--stdin"]');
-  expect(panel).toContain("previewProc.write(previewProc.url)");
+  expect(panel).toContain("previewProc.startWithInput(previewProc.url)");
   expect(panel).not.toContain("root.previewScript, previewProc.url]");
 });
 
@@ -756,7 +757,7 @@ test("share-sheet Escape, search generations, bounded sender labels", () => {
 // Invariant: A search query is message text the moment a sentence is pasted in.
 test("search queries never ride argv", () => {
   expect(panel).toContain('["bun", root.searchScript, "--stdin", "40"]');
-  expect(panel).toContain("searchProc.write(JSON.stringify({ query: q, threads:");
+  expect(panel).toContain("searchProc.startWithInput(JSON.stringify({ query: q, threads:");
 });
 
 // Invariant: The pinned avatar sits in a ColumnLayout, which sizes it from Layout hints;

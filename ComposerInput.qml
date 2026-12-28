@@ -30,10 +30,7 @@ TextArea {
     if (checker.running || text.length > 8192 || text.length === 0 || readOnly) return
     checkedRevision = spellingRevision
     checker.command = ["bun", spellingHelper]
-    checker.stdinEnabled = true
-    checker.running = true
-    checker.write(text)
-    checker.stdinEnabled = false
+    checker.startWithInput(text)
   }
   onTextChanged: {
     spellingRevision++
@@ -44,7 +41,7 @@ TextArea {
   onWidthChanged: underlines.requestPaint()
   onContentHeightChanged: underlines.requestPaint()
   Timer { id: debounce; interval: 350; onTriggered: input.checkSpelling() }
-  Process {
+  InputProcess {
     id: checker
     stdout: StdioCollector {
       onStreamFinished: {
