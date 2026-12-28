@@ -469,6 +469,33 @@ Item {
       compare(other.composeEditor.text, "words")
     }
 
+    function test_failedFileMarksItsClosedConversation_data() {
+      return [{tag: "list row", pinned: false}, {tag: "pinned tile", pinned: true}]
+    }
+    function test_failedFileMarksItsClosedConversation(place) {
+      var host = createTemporaryObject(sharedHost, parent)
+      var chat = {chat: fileChat.chat, handle: fileChat.chat, name: "Sample Person", last_ts: "2026-11-12 10:00:00",
+                  last_text: "Preview", unread: 0, pinned: place.pinned}
+      host.threads = [chat, Object.assign({}, chat, {chat: "+15557654321", handle: "+15557654321", name: "Other Person"})]
+      view.hostWidget = host
+      var file = sendFileWithCaption()
+      view.back()
+      tryVerify(function() { return itemWithText(view, "Sample Person") && itemWithText(view, "Other Person") })
+      compare(itemWithText(view, "Sample Person").font.weight === Font.Bold, false)
+      file.finish('{"ok":false,"error":"refused"}')
+      tryCompare(host.outbox, "busy", false)
+      compare(itemWithText(view, "Sample Person").font.weight === Font.Bold, true)
+      compare(itemWithText(view, "Other Person").font.weight === Font.Bold, false)
+      compare(host.unread, 2)
+      compare(host.threads[0].unread, 0)
+
+      view.openThread(fileChat)
+      view.back()
+      compare(itemWithText(view, "Sample Person").font.weight === Font.Bold, true)
+      host.outbox.removeFailedFile(host.outbox.failedFiles[0])
+      compare(itemWithText(view, "Sample Person").font.weight === Font.Bold, false)
+    }
+
     function test_unsentFileWaitsWithItsCaption_data() {
       return [{tag: "another conversation"}, {tag: "window closed", closes: true}]
     }

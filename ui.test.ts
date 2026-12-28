@@ -605,7 +605,7 @@ test("no source file carries a merge conflict marker", () => {
 test("a pinned tile shows the unread dot", () => {
   expect(panel).toContain("id: pinnedUnreadDot");
   const dot = panel.slice(panel.indexOf("id: pinnedUnreadDot"), panel.indexOf("id: pinnedUnreadDot") + 700);
-  expect(dot).toContain("visible: modelData.unread > 0");
+  expect(dot).toContain("visible: root.needsAttention(modelData)");
   expect(dot).toContain("color: root.mineFill");
 });
 
@@ -616,13 +616,13 @@ test("a pinned tile shows the unread dot", () => {
 test("an unread conversation is tinted and ringed, and hover still reads over it", () => {
   expect(panel).toContain("readonly property color unreadFill: Util.alpha(accent, Style.hoverFillAlpha * 0.6)");
   expect(panel).toContain(
-    "color: threadRow.highlighted ? root.hoverFill\n                         : (threadRow.modelData.unread > 0 ? root.unreadFill : \"transparent\")");
+    "color: threadRow.highlighted ? root.hoverFill\n                         : (root.needsAttention(threadRow.modelData) ? root.unreadFill : \"transparent\")");
   // Invariant: The ring is drawn over the photo, so it comes AFTER the image and the
   // initials inside the avatar circle — a border on the circle itself would sit
   // behind the masked image that fills it.
   const circle = panel.slice(panel.indexOf("id: avatarCircle"), panel.indexOf("id: avatarCircle") + 4600);
   expect(circle).toContain("border.color: root.accent");
-  expect(circle).toContain("visible: modelData.unread > 0");
+  expect(circle).toContain("visible: root.needsAttention(modelData)");
   expect(circle.indexOf("border.color: root.accent")).toBeGreaterThan(circle.indexOf("id: avatarImg"));
 });
 

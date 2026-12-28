@@ -438,6 +438,10 @@ FocusScope {
   readonly property var failedFiles: inThread && outbox
     ? outbox.failedFiles.filter(file => file.chat === String(active.chat)) : []
   readonly property int pendingRevision: outbox ? outbox.revision : 0
+  /** What the list marks: something unread, or a file that did not go out and still waits for the person. */
+  function needsAttention(thread) {
+    return thread.unread > 0 || (outbox !== null && outbox.failedFiles.some(file => file.chat === String(thread.chat)))
+  }
   property int threadPendingRevision: 0
   property int reloadTries: 0            // post-send reloads still waiting for the row
   property string reloadChat: ""
@@ -2486,7 +2490,7 @@ FocusScope {
                       // the pinned circle; the ring keeps it readable on a photo.
                       Rectangle {
                         id: pinnedUnreadDot
-                        visible: modelData.unread > 0
+                        visible: root.needsAttention(modelData)
                         width: Style.space(14); height: width; radius: width / 2
                         anchors.left: parent.left
                         anchors.top: parent.top
@@ -2513,7 +2517,7 @@ FocusScope {
                       color: root.foreground
                       font.family: root.fontFamily
                       font.pixelSize: root.fontCaption
-                      font.bold: modelData.unread > 0
+                      font.bold: root.needsAttention(modelData)
                     }
                   }
                 }
@@ -2656,7 +2660,7 @@ FocusScope {
                     z: -1
                     radius: Style.cornerRadius
                     color: threadRow.highlighted ? root.hoverFill
-                         : (threadRow.modelData.unread > 0 ? root.unreadFill : "transparent")
+                         : (root.needsAttention(threadRow.modelData) ? root.unreadFill : "transparent")
                   }
 
                   HoverHandler {
@@ -2763,7 +2767,7 @@ FocusScope {
                         color: "transparent"
                         border.width: 2
                         border.color: root.accent
-                        visible: modelData.unread > 0
+                        visible: root.needsAttention(modelData)
                       }
                     }
 
@@ -2783,16 +2787,16 @@ FocusScope {
                           // bold and in the accent — and the separate dot is
                           // gone. Upstream keeps the name a constant semibold
                           // and puts the signal in the dot beside it.
-                          color: modelData.unread > 0 ? root.accent : root.foreground
+                          color: root.needsAttention(modelData) ? root.accent : root.foreground
                           font.family: root.fontFamily
                           font.pixelSize: root.fontBodySmall
-                          font.weight: modelData.unread > 0 ? Font.Bold : Font.DemiBold
+                          font.weight: root.needsAttention(modelData) ? Font.Bold : Font.DemiBold
                         }
                         Text {
                           id: timeLabel
                           text: root.fmtTime(modelData.last_ts)
                           textFormat: Text.PlainText
-                          color: modelData.unread > 0 ? root.mineFill : root.dim
+                          color: root.needsAttention(modelData) ? root.mineFill : root.dim
                           font.family: root.fontFamily
                           font.pixelSize: root.fontCaption
                         }
