@@ -149,7 +149,7 @@ describe("QML safety invariants", () => {
     expect(panel).not.toContain('if (handle === "" || isGroupId(handle)) return');
     expect(panel).toContain('avatarProc.command = ["bun", root.avatarScript, "--retry", avatarProc.handle]');
     expect(panel).toContain("function retryBareAvatars()");
-    expect(panel).toContain("onSurfaceOpenChanged: if (surfaceOpen) root.retryBareAvatars()");
+    expect(panel).toContain("if (surfaceOpen) root.retryBareAvatars()");
   });
 
   test("ui_font_size scales Blip text without touching Omarchy", () => {
@@ -282,7 +282,7 @@ describe("QML safety invariants", () => {
   });
 
   test("conversation search is scheduled from the field text, people first", () => {
-    expect(panel).toContain("if (q !== searchQueryRan) searchSeq++");
+    expect(panel).toContain("onTextEdited: root.scheduleSearch(text.trim())");
     expect(panel).toContain("function scheduleSearch");
     expect(panel).toContain("function conversationHits");
     expect(panel).toContain("id: searchWatch");
@@ -295,7 +295,7 @@ describe("QML safety invariants", () => {
     expect(panel).toContain("function scheduleContactSearch");
     expect(panel).toContain("function newFieldQuery");
     expect(panel).toContain("id: newSearchWatch");
-    expect(panel).toContain("running: root.newMode");
+    expect(panel).toContain("onTextEdited: root.scheduleContactSearch(text.trim())");
     expect(panel).toContain("newSearchTimer.restart()");
     expect(panel).not.toContain("forceLayout");
     expect(panel.indexOf("onAccepted: root.acceptNewField()")).toBeGreaterThan(-1);
@@ -449,7 +449,7 @@ describe("QML safety invariants", () => {
   test("draft navigation keeps normal caret movement and clears history selection", () => {
     // Invariant: The selection is a target for actions; it must never outlive the rows
     // it indexes (a reload renumbers them) and Esc must drop it before leaving.
-    expect(panel).toContain("onBubblesChanged: clearBubbleCursor()");
+    expect(panel).toMatch(/onBubblesChanged:\s*\{\s*clearBubbleCursor\(\)/);
     // Invariant: the band and the list rows take the theme's hover-cursor colour/alpha through
     // one property, like Omarchy's own rows; its default is never copied by hand
     expect(panel).toContain("readonly property color hoverFill: Style.hoverFillFor(foreground, accent)");

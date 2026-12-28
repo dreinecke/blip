@@ -66,3 +66,12 @@ naming the failed assertion.
 Not covered: `Panel.qml`'s KeyboardPanel wrapper and `BarWidget.qml` — those
 need a scratch Wayland compositor (Quickshell maps no X windows) and remain a
 follow-up if wanted.
+
+## Offscreen interaction tests
+
+Run `python3 scripts/harness/test-view.py` with the Qt 6 Quick Test runner.
+Set `QMLTESTRUNNER` to its path if it lives outside the default Qt 6 directory.
+The tests use the same mock imports in a fresh directory, send keys through
+Qt Test and assert the resulting view state. They need the shell's QML
+components. They run with the offscreen platform and software renderer,
+without a desktop session or an external driver.

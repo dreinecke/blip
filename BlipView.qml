@@ -417,7 +417,17 @@ FocusScope {
   // selection is a TARGET for actions (copy, open, reply), not a scroll state.
   property int bubbleCursor: -1
   property Item bubbleCursorItem: null
-  onBubblesChanged: clearBubbleCursor()   // a reload renumbers the rows
+  onBubblesChanged: {
+    clearBubbleCursor()
+    // Performance: An array model rebuilds every bubble on append. Keep the
+    // delegates by index and let each read its current row from bubbles.
+    if (bubbles.length === 0) return
+    if (bubbleSlots.count > bubbles.length)
+      bubbleSlots.remove(bubbles.length, bubbleSlots.count - bubbles.length)
+    var extra = []
+    for (var i = bubbleSlots.count; i < bubbles.length; i++) extra.push({row: i})
+    if (extra.length) bubbleSlots.append(extra)
+  }
   property bool pinToBottom: false   // scroll to the newest bubble once layout settles
   property bool bubbleFocused: false // a bubble's TextEdit has focus (text selection in progress)
   property string threadRunningChat: "" // chat owned by the current threadProc
@@ -875,6 +885,7 @@ FocusScope {
   function requestAvatar(handle) {
     handle = String(handle || "")
     if (handle === "") return          // groups are welcome: avatar.ts asks for the group's own photo
+    if (avatarBusy && avatarProc.handle === handle) return
     if (avatarFiles[handle] !== undefined || avatarQueue.indexOf(handle) >= 0) return
     avatarQueue.push(handle)
     pumpAvatar()
@@ -891,9 +902,12 @@ FocusScope {
     root.avatarFiles = m
     for (var i = 0; i < keys.length; i++) root.requestAvatar(keys[i])
   }
-  onSurfaceOpenChanged: if (surfaceOpen) root.retryBareAvatars()
+  onSurfaceOpenChanged: {
+    if (surfaceOpen) root.retryBareAvatars()
+    else avatarQueue = []
+  }
   function pumpAvatar() {
-    if (avatarBusy || avatarProc.running || avatarQueue.length === 0) return
+    if (!surfaceOpen || avatarBusy || avatarProc.running || avatarQueue.length === 0) return
     avatarBusy = true
     avatarProc.handle = avatarQueue.shift()
     // Invariant: --retry skips the 24h "no photo" marker so a picture set after the
@@ -1082,9 +1096,10 @@ FocusScope {
     var t = String(newField.text || "")
     return (d !== "" ? d : t).trim()
   }
-  function scheduleContactSearch() {
+  function scheduleContactSearch(query) {
     if (!newMode) return
-    if (newFieldQuery() === "") {
+    newSearchWatch.lastQ = query === undefined ? newFieldQuery() : query
+    if (newSearchWatch.lastQ === "") {
       newSearchTimer.stop()
       contactSeq++                      // an in-flight answer must not repopulate an emptied field (Astra A#5)
       newResults = []
@@ -1093,7 +1108,9 @@ FocusScope {
       newCursor = 0
       return
     }
-    if (newFieldQuery() !== newQueryRan) contactSeq++
+    contactSeq++
+    newResults = []
+    newCursor = 0
     newNote = "searching…"
     newSearchTimer.restart()
   }
@@ -1226,8 +1243,9 @@ FocusScope {
     }
     return out
   }
-  function scheduleSearch() {
-    var q = searchFieldQuery()
+  function scheduleSearch(query) {
+    var q = query === undefined ? searchFieldQuery() : query
+    searchWatch.lastQ = q
     if (q === "") {
       searchTimer.stop()
       searchSeq++                       // same rule as the contact search (Astra A#5)
@@ -1238,7 +1256,8 @@ FocusScope {
       return
     }
     searching = true
-    if (q !== searchQueryRan) searchSeq++
+    searchSeq++
+    searchQueryRan = ""
     searchResults = conversationHits(q)
     searchCursor = 0
     searchNote = searchResults.length === 0 ? "searching…" : ""
@@ -1859,7 +1878,7 @@ FocusScope {
     id: newSearchWatch
     interval: 50
     repeat: true
-    running: root.newMode
+    running: root.surfaceOpen && root.newMode
     property string lastQ: ""
     onRunningChanged: lastQ = ""
     onTriggered: {
@@ -1871,7 +1890,7 @@ FocusScope {
   }
   Timer {
     id: newSearchTimer
-    interval: 150
+    interval: 90
     repeat: false
     onTriggered: {
       if (!root.newMode) return
@@ -1889,7 +1908,7 @@ FocusScope {
     id: searchWatch
     interval: 50
     repeat: true
-    running: searchField.activeFocus || root.searching
+    running: root.surfaceOpen && (searchField.activeFocus || root.searching)
     property string lastQ: ""
     onRunningChanged: lastQ = ""
     onTriggered: {
@@ -1901,7 +1920,7 @@ FocusScope {
   }
   Timer {
     id: searchTimer
-    interval: 150
+    interval: 90
     repeat: false
     onTriggered: {
       if (root.searchFieldQuery() === "") return
@@ -2329,6 +2348,7 @@ FocusScope {
               font.family: root.fontFamily
               font.pixelSize: root.fontBodySmall
               onAccepted: root.acceptNewField()
+              onTextEdited: root.scheduleContactSearch(text.trim())
               Keys.onEscapePressed: root.exitNew()
               Keys.onPressed: function(event) {
                 if (event.key === Qt.Key_Down) {
@@ -2437,6 +2457,7 @@ FocusScope {
               font.family: root.fontFamily
               font.pixelSize: root.fontBodySmall
               onAccepted: root.acceptSearchField()
+              onTextEdited: root.scheduleSearch(text.trim())
               onActiveFocusChanged: if (activeFocus && !root.searching) root.searching = true
               Keys.onEscapePressed: root.exitSearch()
               Keys.onPressed: function(event) {
@@ -2470,7 +2491,7 @@ FocusScope {
 
               Repeater {
                 id: pinnedRepeater
-                model: pinnedGrid.visible ? root.pinnedThreads : []
+                model: root.surfaceOpen && pinnedGrid.visible ? root.pinnedThreads : []
                 delegate: Rectangle {
                   id: pinnedTile
                   required property var modelData
@@ -2710,18 +2731,34 @@ FocusScope {
               spacing: 0
               Repeater {
                 id: chronologicalRepeater
-                model: root.online && root.listShowing && !root.searchShowing && !root.newMode ? root.unpinnedThreads : []
-                delegate: Rectangle {
-                  id: threadRow
+                model: root.surfaceOpen && root.online ? root.unpinnedThreads : []
+                delegate: Item {
+                  id: rowSlot
                   required property var modelData
                   required property int index
-                  readonly property bool highlighted: rowHover.hovered || (hasCursor && root.cursorShown)
-                  readonly property bool hasCursor: root.cursorChat === String(modelData.chat)
-                  onHasCursorChanged: if (hasCursor) root.cursorRow = threadRow
+                  readonly property bool highlighted: chronologicalRows.hoveredRow === index || (hasCursor && root.cursorShown)
+                  readonly property bool hasCursor: chronologicalRows.visible && root.cursorChat === String(modelData.chat)
+                  onHasCursorChanged: if (hasCursor) root.cursorRow = rowSlot
 
                   Layout.fillWidth: true
+                  property real rowHeight: Style.space(root.splitView ? 70 : 58)
+                  Layout.preferredHeight: rowHeight
+                  readonly property real viewportY: chronologicalRows.y + y - threadFlick.contentY
+                  Loader {
+                    anchors.fill: parent
+                    active: (index === 0 || rowSlot.y > 0) && rowSlot.viewportY < threadFlick.height + 160
+                            && rowSlot.viewportY > -320
+                    sourceComponent: ThreadPreview { threadRow: rowSlot }
+                  }
+                }
+
+                component ThreadPreview: Item {
+                  required property Item threadRow
+                  readonly property var modelData: threadRow.modelData
+                  readonly property int index: threadRow.index
                   implicitHeight: rowRow.implicitHeight + Style.space(root.splitView ? 30 : 18)
-                  color: "transparent"
+                  onImplicitHeightChanged: threadRow.rowHeight = implicitHeight
+                  Component.onCompleted: threadRow.rowHeight = implicitHeight
 
                   // Invariant: FORK (Dave, 2026-09-13): the hover highlight is its own
                   // rectangle, half a master margin WIDER than the row on each
@@ -2928,7 +2965,6 @@ FocusScope {
                       && !(root.cursorShown && root.unpinnedThreads[index + 1]
                         && root.cursorChat === String(root.unpinnedThreads[index + 1].chat))
                   }
-
                 }
               }
             }
@@ -3116,11 +3152,12 @@ FocusScope {
 
             Repeater {
               id: bubbleRepeater
-              model: root.inThread ? root.bubbles : []
+              model: ListModel { id: bubbleSlots }
               delegate: ColumnLayout {
                 id: bubbleRow
-                required property var modelData
                 required property int index
+                readonly property var modelData: root.bubbles[index] || ({})
+                visible: index < root.bubbles.length
                 readonly property bool mine: modelData.from_me === true
                 readonly property bool hasCursor: root.bubbleCursor === index
                 onHasCursorChanged: if (hasCursor) root.bubbleCursorItem = bubbleRow
