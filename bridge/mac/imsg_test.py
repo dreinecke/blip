@@ -39,9 +39,11 @@ class KeywordHistoryTests(unittest.TestCase):
         with mock.patch.object(imsg, "base_select", return_value="SELECT * FROM (SELECT *, 0 AS date FROM chat) m"), \
              mock.patch.object(imsg.sys, "stdin", io.StringIO('["sample"]')), contextlib.redirect_stdout(output):
             imsg.cmd_search(con, args)
-        self.assertEqual(json.loads(output.getvalue()), {
-            "complete": True, "matches": [{"chat": "chat1", "index": 0}, {"chat": "chat2", "index": 0}],
-        })
+        self.assertEqual([json.loads(line) for line in output.getvalue().splitlines()], [
+            {"matches": [{"chat": "chat1", "index": 0}]},
+            {"matches": [{"chat": "chat2", "index": 0}]},
+            {"complete": True, "matches": []},
+        ])
 
 
 class ShortNameTests(unittest.TestCase):

@@ -1,10 +1,16 @@
 #!/bin/sh
 set -eu
 case "$1" in
-    */wa.ts) shift; rows="$FIXTURE_WHATSAPP" ;;
-    --json) rows="$FIXTURE_IMESSAGE" ;;
+    */wa.ts) shift; bridge=whatsapp; rows="$FIXTURE_WHATSAPP"; complete=false; matches='{"chat":"found@c.us","index":0}' ;;
+    --json) bridge=imessage; rows="$FIXTURE_IMESSAGE"; complete=true; matches= ;;
     *) exit 64 ;;
 esac
-[ "$1" = "--json" ] && [ "$2" = "recent" ] || exit 64
 [ "$rows" != offline ] || exit 69
-printf '%s\n' "$rows"
+case "$*" in
+    "--json recent "*) printf '%s\n' "$rows" ;;
+    "--json search --stdin --history")
+        read -r _ || true
+        echo "$bridge" >> "$FIXTURE_SCANS"
+        printf '{"complete":%s,"matches":[%s]}\n' "$complete" "$matches" ;;
+    *) exit 64 ;;
+esac

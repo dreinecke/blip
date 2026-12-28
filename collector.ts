@@ -199,6 +199,8 @@ export interface BlipState extends UnreadLedger {
    *  bridges. New phrases trigger a one-time full-history scan. */
   scannedKeywords?: string[];
   keywordScans?: KeywordScans;
+  /** Scans that found no end: which phrases were looked for, how often, and when. */
+  unfinishedKeywordScans?: UnfinishedScans;
   toasted: string[];   // recent opaque sha256 keys; never message content
 }
 
@@ -290,6 +292,7 @@ export function loadState(path = STATE_PATH): BlipState {
       whatsapp: validDigests(s.keywordScans?.whatsapp),
     };
     const scannedKeywords = completedDigests(keywordScans.imessage, keywordScans);
+    const unfinishedKeywordScans = validUnfinishedScans(s.unfinishedKeywordScans);
     // Invariant: A count-only ledger from an interrupted/experimental build cannot be
     // reconciled for deletions. Reseed it from readMark on the next poll.
     const ledgerComplete = Object.entries(unreadCounts)
@@ -322,6 +325,7 @@ export function loadState(path = STATE_PATH): BlipState {
       ...(Object.keys(keywordMuted).length ? { keywordMuted } : {}),
       ...(scannedKeywords.length ? { scannedKeywords } : {}),
       ...(s.keywordScans ? { keywordScans } : {}),
+      ...(Object.keys(unfinishedKeywordScans).length ? { unfinishedKeywordScans } : {}),
       // Invariant: Older releases stored ts|chat|text verbatim. Hash legacy entries while      // loading so the next successful save scrubs message bodies from disk.
       toasted: Array.isArray(s.toasted)
         ? s.toasted.filter((k): k is string => typeof k === "string").slice(-200).map(normalizeToastKey)
@@ -984,6 +988,10 @@ export function extractMutePhrases(mute: string[], spamCfg: SpamKeywordsConfig):
 }
 
 type KeywordScans = Record<keyof Answered, string[]>;
+interface UnfinishedScan { digests: string[]; failures: number; triedAt: number }
+type UnfinishedScans = Partial<Record<keyof Answered, UnfinishedScan>>;
+const FIRST_SCAN_RETRY_MS = 60_000;
+const LONGEST_SCAN_RETRY_MS = 24 * 60 * 60_000;
 const HISTORY_TIMEOUT_MS = 45_000;
 const HISTORY_BUFFER_BYTES = 32 * 1024 * 1024;
 
@@ -997,8 +1005,29 @@ function validDigests(value: unknown): string[] {
   return Array.isArray(value) ? value.filter(digest => typeof digest === "string" && /^[0-9a-f]{16}$/.test(digest)) : [];
 }
 
+function validUnfinishedScans(value: unknown): UnfinishedScans {
+  const scans: UnfinishedScans = {};
+  for (const source of ["imessage", "whatsapp"] as const) {
+    const scan = (value as UnfinishedScans | null | undefined)?.[source];
+    if (!Number.isInteger(scan?.failures) || !Number.isFinite(scan?.triedAt)) continue;
+    scans[source] = { digests: validDigests(scan!.digests), failures: scan!.failures, triedAt: scan!.triedAt };
+  }
+  return scans;
+}
+
+function retryIsDue(scan: UnfinishedScan, now: number): boolean {
+  const waited = now - scan.triedAt;
+  const clockWasSetBack = waited < 0;
+  return clockWasSetBack || waited >= Math.min(FIRST_SCAN_RETRY_MS * 2 ** (scan.failures - 1), LONGEST_SCAN_RETRY_MS);
+}
+
+/** One JSON object a line, so that a scan cut short still leaves the matches it had printed. */
 function readHistoryMatches(raw: string, phrases: string[], matches: Record<string, string>): boolean {
-  const result = JSON.parse(raw);
+  return raw.trim().split("\n").map((line) => readHistoryLine(line, phrases, matches)).at(-1)!;
+}
+
+function readHistoryLine(line: string, phrases: string[], matches: Record<string, string>): boolean {
+  const result = JSON.parse(line);
   if (!Array.isArray(result?.matches)) return false;
   for (const match of result.matches) {
     if (typeof match?.chat !== "string" || !match.chat || !Number.isInteger(match.index)) return false;
@@ -1009,11 +1038,15 @@ function readHistoryMatches(raw: string, phrases: string[], matches: Record<stri
   return result.complete === true;
 }
 
-export function scanKeywordHistory(phrases: string[], runner = spawnSync, previous?: KeywordScans) {
+export function scanKeywordHistory(
+  phrases: string[], runner = spawnSync, previous?: KeywordScans,
+  { unfinished = {}, answered, clock = Date.now }: { unfinished?: UnfinishedScans; answered?: Answered; clock?: () => number } = {},
+) {
   const clean = phrases.map(phrase => phrase.trim()).filter(phrase => phrase.length >= 2);
   const digests = clean.map(keywordDigest);
   const matches: Record<string, string> = {};
   const scans: KeywordScans = {imessage: [], whatsapp: []};
+  const stillUnfinished: UnfinishedScans = {};
   for (const bridge of [bridgeFor(""), bridgeFor("@c.us")]) {
     const source = bridge.source;
     const prior = previous?.[source] ?? [];
@@ -1022,19 +1055,30 @@ export function scanKeywordHistory(phrases: string[], runner = spawnSync, previo
     if (prior.every(digest => digests.includes(digest))) scans[source] = prior;
     const missing = clean.filter((_, index) => !scans[source].includes(digests[index]!));
     if (!missing.length) continue;
+    const missingDigests = missing.map(keywordDigest);
+    const earlier = unfinished[source];
+    const lastTry = earlier?.digests.join() === missingDigests.join() ? earlier : undefined;
+    if (answered?.[source] === false || (lastTry && !retryIsDue(lastTry, clock()))) {
+      if (lastTry) stillUnfinished[source] = lastTry;
+      continue;
+    }
     const result = runner(bridge.cmd, [...bridge.args, "--json", "search", "--stdin", "--history"], {
       encoding: "utf8", timeout: HISTORY_TIMEOUT_MS, maxBuffer: HISTORY_BUFFER_BYTES,
       input: JSON.stringify(missing),
     });
     try {
-      if (result.status === 0 && readHistoryMatches(String(result.stdout), missing, matches))
+      const complete = readHistoryMatches(String(result.stdout), missing, matches);
+      if (complete && result.status === 0) {
         scans[source] = digests;
+        continue;
+      }
     } catch {
       console.error("Invalid keyword scan response from " + source);
     }
+    stillUnfinished[source] = { digests: missingDigests, failures: (lastTry?.failures ?? 0) + 1, triedAt: clock() };
   }
   const scannedKeywords = completedDigests(digests, scans);
-  return {matches, scans, scannedKeywords, complete: scannedKeywords.length === digests.length};
+  return {matches, scans, scannedKeywords, unfinished: stillUnfinished, complete: scannedKeywords.length === digests.length};
 }
 
 function firstMatchingKeyword(text: string, keywords: string[], excludeExact: string[] = []): string | null {
@@ -2230,7 +2274,9 @@ export function collect(deep: boolean, markRead = false, readChat = "", seenTs =
     state.personAliases,
   );
   const allPhrases = extractMutePhrases(mute, spamCfg);
-  const historyScan = scanKeywordHistory(allPhrases, spawnSync, state.keywordScans);
+  const historyScan = scanKeywordHistory(allPhrases, spawnSync, state.keywordScans, {
+    unfinished: state.unfinishedKeywordScans, answered: fetched.answered,
+  });
   const keywordMuted = updateKeywordMuted(
     { ...state.keywordMuted, ...historyScan.matches },
     deduped,
@@ -2341,6 +2387,7 @@ export function collect(deep: boolean, markRead = false, readChat = "", seenTs =
     keywordMuted,
     scannedKeywords: historyScan.scannedKeywords,
     keywordScans: historyScan.scans,
+    unfinishedKeywordScans: historyScan.unfinished,
     toasted: [...state.toasted, ...toast.map((t) => t.key), ...failures.map((f) => f.key),
       ...links.map((l) => l.key), ...codes.map((c) => c.key)],
   });

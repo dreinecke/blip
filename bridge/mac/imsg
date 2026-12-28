@@ -1137,11 +1137,12 @@ def keyword_history(con, args):
             continue
         body = message_text(row).lower()
         for index, needle in enumerate(needles):
-            if needle in body and phrases[index] not in (chat, row["handle"]):
-                matches.add((chat, index))
-    print(json.dumps({"complete": True, "matches": [
-        {"chat": chat, "index": index} for chat, index in sorted(matches)
-    ]}))
+            if needle not in body or phrases[index] in (chat, row["handle"]) or (chat, index) in matches:
+                continue
+            matches.add((chat, index))
+            # The collector stops a scan that takes too long and keeps what was printed by then.
+            print(json.dumps({"matches": [{"chat": chat, "index": index}]}), flush=True)
+    print(json.dumps({"complete": True, "matches": []}))
 
 
 def cmd_search(con, args):

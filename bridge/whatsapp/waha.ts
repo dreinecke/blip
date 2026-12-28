@@ -535,48 +535,52 @@ async function* historyPages<T>(load: (offset: number, limit: number) => Promise
   }
 }
 
+interface HistoryMatch { chat: string; index: number }
+
 async function chatMatches(source: HistorySource, row: WaChatSummary, needles: string[]) {
   const chat = chatId(row);
-  if (!chat) throw new Error("Missing chat identity");
-  if (isSkippableChat(chat)) return [];
+  if (!chat) return {complete: false, matches: []};
+  if (isSkippableChat(chat)) return {complete: true, matches: []};
   const hits = new Set<number>();
+  let complete = true;
   const pages = historyPages(
     (offset, limit) => source.messages(chat, limit, {offset}),
     message => String(message.id || ""),
     HISTORY_MESSAGES_PER_PAGE,
   );
-  for await (const rows of pages) {
-    for (const message of rows) {
-      const body = bodyText(message).toLowerCase();
-      for (const [index, needle] of needles.entries()) {
-        if (body.includes(needle)) hits.add(index);
+  try {
+    for await (const rows of pages) {
+      for (const message of rows) {
+        const body = bodyText(message).toLowerCase();
+        for (const [index, needle] of needles.entries()) {
+          if (body.includes(needle)) hits.add(index);
+        }
       }
+      if (hits.size === needles.length) break;
     }
-    if (hits.size === needles.length) break;
+  } catch {
+    complete = false;
   }
-  return [...hits].map(index => ({chat, index}));
+  return {complete, matches: [...hits].map(index => ({chat, index}))};
 }
 
-async function* historyBatches(source: HistorySource, needles: string[]) {
-  const pages = historyPages((offset, limit) => source.overview(limit, offset), chatId, HISTORY_CHATS_PER_PAGE);
-  for await (const rows of pages) {
-    for (let start = 0; start < rows.length; start += CONCURRENT_CHAT_SCANS) {
-      const batch = rows.slice(start, start + CONCURRENT_CHAT_SCANS);
-      yield Promise.allSettled(batch.map(row => chatMatches(source, row, needles)));
-    }
-  }
-}
-
-export async function keywordHistory(source: HistorySource, needles: string[]) {
-  const matches: {chat: string; index: number}[] = [];
+/** `report` hears of each chat's matches at once: a scan that is stopped has no other way to hand them over. */
+export async function keywordHistory(source: HistorySource, needles: string[], report = (_found: HistoryMatch[]) => {}) {
+  const matches: HistoryMatch[] = [];
   let complete = true;
+  async function look(row: WaChatSummary) {
+    const chat = await chatMatches(source, row, needles);
+    if (!chat.complete) complete = false;
+    if (!chat.matches.length) return;
+    matches.push(...chat.matches);
+    report(chat.matches);
+  }
   try {
     if (await source.status() !== "WORKING") return {complete: false, matches};
-    for await (const batch of historyBatches(source, needles)) {
-      for (const result of batch) {
-        if (result.status === "fulfilled") matches.push(...result.value);
-        else complete = false;
-      }
+    const pages = historyPages((offset, limit) => source.overview(limit, offset), chatId, HISTORY_CHATS_PER_PAGE);
+    for await (const rows of pages) {
+      for (let start = 0; start < rows.length; start += CONCURRENT_CHAT_SCANS)
+        await Promise.all(rows.slice(start, start + CONCURRENT_CHAT_SCANS).map(look));
     }
   } catch {
     complete = false;

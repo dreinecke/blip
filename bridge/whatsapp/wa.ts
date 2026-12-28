@@ -160,7 +160,8 @@ async function main(): Promise<void> {
           if (!Array.isArray(phrases) || !phrases.every(phrase => typeof phrase === "string" && phrase.trim().length >= 2))
             throw new Error("Expected a list of phrases");
           const needles = phrases.map(phrase => phrase.trim().toLowerCase());
-          console.log(JSON.stringify(await keywordHistory(waha, needles)));
+          const {complete} = await keywordHistory(waha, needles, matches => console.log(JSON.stringify({matches})));
+          console.log(JSON.stringify({complete, matches: []}));
           return;
         }
         const multi = argv.includes("--multi");

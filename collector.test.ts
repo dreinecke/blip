@@ -2181,6 +2181,98 @@ test("partial keyword scans retry only unfinished bridges and distrust old array
   expect(scanKeywordHistory([phrase], () => { throw Error("already scanned") }, done.scans).complete).toBe(true);
 });
 
+describe("a keyword scan that does not finish", () => {
+  const { scanKeywordHistory, keywordDigest } = require("./collector") as typeof import("./collector");
+  const MINUTE = 60_000;
+  const DAY = 24 * 60 * MINUTE;
+
+  function scanner(reply: (mac: boolean) => object) {
+    const calls: string[] = [];
+    const run = ((cmd: string) => {
+      const mac = cmd.endsWith("/imsg");
+      calls.push(mac ? "mac" : "wa");
+      return reply(mac);
+    }) as any;
+    return { calls, run };
+  }
+  const oneChatFails = (mac: boolean) => ({ status: 0, stdout: JSON.stringify({ complete: mac, matches: [] }) });
+
+  test("counts the wait from the end of a slow scan", () => {
+    let now = DAY;
+    const { calls, run } = scanner(oneChatFails);
+    const slow = ((...call: Parameters<typeof run>) => { now += 45_000; return run(...call); }) as any;
+    const first = scanKeywordHistory(["sample"], slow, undefined, { clock: () => now });
+    now += MINUTE - 1;
+    scanKeywordHistory(["sample"], slow, first.scans, { clock: () => now, unfinished: first.unfinished });
+    expect(calls).toEqual(["mac", "wa"]);
+  });
+
+  test("waits longer after each failure, a day at most, and leaves the other bridge alone", () => {
+    const { calls, run } = scanner(oneChatFails);
+    let now = 1_000_000;
+    let last = scanKeywordHistory(["sample"], run, undefined, { clock: () => now });
+    expect(calls).toEqual(["mac", "wa"]);
+    const waits: number[] = [];
+    for (let attempt = 0; attempt < 14; attempt++) {
+      const triedAt = now;
+      const before = calls.length;
+      for (now += MINUTE; ; now += MINUTE) {
+        last = scanKeywordHistory(["sample"], run, last.scans, { clock: () => now, unfinished: last.unfinished });
+        if (calls.length > before) break;
+      }
+      waits.push((now - triedAt) / MINUTE);
+    }
+    expect(waits).toEqual([1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 1440, 1440, 1440]);
+    expect(calls.filter((call) => call === "mac")).toHaveLength(1);
+  });
+
+  test("starts again at once for other phrases or a clock that was set back, and forgets the wait on success", () => {
+    const { calls, run } = scanner(oneChatFails);
+    const now = 5 * DAY;
+    const first = scanKeywordHistory(["sample"], run, undefined, { clock: () => now });
+    const again = (phrases: string[], at: number) => {
+      calls.length = 0;
+      return scanKeywordHistory(phrases, run, first.scans, { clock: () => at, unfinished: first.unfinished });
+    };
+    expect(again(["sample"], now + 1).unfinished).toEqual(first.unfinished);
+    expect(calls).toEqual([]);
+    again(["sample", "other"], now + 1);
+    expect(calls).toContain("wa");
+    again(["sample"], now - DAY);
+    expect(calls).toEqual(["wa"]);
+    const finished = scanKeywordHistory(["sample"], scanner(() => ({ status: 0, stdout: '{"complete":true,"matches":[]}' })).run,
+      first.scans, { clock: () => now + DAY, unfinished: first.unfinished });
+    expect(finished.complete).toBe(true);
+    expect(finished.unfinished).toEqual({});
+  });
+
+  test("does not count a bridge that is offline as tried", () => {
+    const { calls, run } = scanner(oneChatFails);
+    const answered = { imessage: true, whatsapp: false };
+    const scan = scanKeywordHistory(["sample"], run, undefined, { answered });
+    expect(calls).toEqual(["mac"]);
+    expect(scan.complete).toBe(false);
+    expect(scan.unfinished).toEqual({});
+  });
+
+  test("keeps the matches that arrived before the time ran out", () => {
+    const stdout = '{"matches":[{"chat":"a@c.us","index":0}]}\n{"matches":[{"chat":"b@c.us","index":0}]}\n{"matches":[{"chat":"c@c';
+    const { run } = scanner((mac) => mac ? oneChatFails(true) : { status: null, signal: "SIGTERM", stdout });
+    const scan = scanKeywordHistory(["sample"], run);
+    const digest = keywordDigest("sample");
+    expect(scan.matches).toEqual({ "a@c.us": digest, "b@c.us": digest });
+    expect(scan.scans).toEqual({ imessage: [digest], whatsapp: [] });
+  });
+
+  test("the wait survives in state.json, and a damaged one is dropped", () => {
+    const file = join(tmp(), "state.json");
+    const digest = keywordDigest("sample");
+    const whatsapp = { digests: [digest], failures: 3, triedAt: DAY };
+    writeFileSync(file, JSON.stringify({ unfinishedKeywordScans: { whatsapp, imessage: { ...whatsapp, failures: "3" }, other: whatsapp } }));
+    expect(loadState(file).unfinishedKeywordScans).toEqual({ whatsapp });
+  });
+});
+
 test("keyword scans migrate away from capped legacy completions and restore only digests", () => {
   const {keywordDigest} = require("./collector");
   const file = join(tmp(), "state.json");

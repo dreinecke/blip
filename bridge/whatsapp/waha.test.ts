@@ -6,6 +6,9 @@ import {
   senderName, toChatInfo, toMessage, toStamp,
 } from "./waha";
 import type { WaChatSummary, WaMessage } from "./waha";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 // A direct message of Dave's own, shaped as WAHA 2026.8.1/GOWS returns it.
 const OUTBOUND: WaMessage = {
@@ -481,6 +484,57 @@ describe("keyword history", () => {
     };
     expect(await keywordHistory(bridge, ["sample"])).toEqual({complete: false, matches: [{chat: "a@c.us", index: 0}]});
     expect((await keywordHistory({...bridge, status: async () => "STOPPED"}, ["sample"])).complete).toBe(false);
+  });
+
+  test("a chat that fails halfway keeps what its earlier pages held", async () => {
+    const { keywordHistory } = await import("./waha");
+    const page = Array.from({length: 200}, (_, index) => ({id: String(index), body: index ? "other" : "sample"}));
+    const reported: unknown[] = [];
+    const result = await keywordHistory({
+      status: async () => "WORKING",
+      overview: async (_limit, offset = 0) => offset ? [] : [{id: "a@c.us"}],
+      messages: async (_chat, _limit, {offset = 0} = {}) => {
+        if (offset) throw Error("offline");
+        return page;
+      },
+    }, ["sample", "absent"], found => reported.push(...found));
+    expect(result).toEqual({complete: false, matches: [{chat: "a@c.us", index: 0}]});
+    expect(reported).toEqual(result.matches);
+  });
+
+  test("the scan prints a match while another chat still keeps it waiting", async () => {
+    const release = Promise.withResolvers<void>();
+    const gateway = Bun.serve({port: 0, async fetch(request) {
+      const {pathname, searchParams} = new URL(request.url);
+      if (pathname.startsWith("/api/sessions/")) return Response.json({status: "WORKING"});
+      if (Number(searchParams.get("offset"))) return Response.json([]);
+      if (pathname.endsWith("/overview")) return Response.json([{id: "stuck@c.us"}, {id: "a@c.us"}]);
+      if (pathname.includes("stuck")) await release.promise;
+      return Response.json([{id: "one", body: "sample"}]);
+    }});
+    const home = mkdtempSync(join(tmpdir(), "blip-scan-"));
+    mkdirSync(join(home, ".config", "blip"), {recursive: true});
+    writeFileSync(join(home, ".config", "blip", "bridge.conf"), `waha_url=http://127.0.0.1:${gateway.port}\nwaha_key=fixture\n`);
+    const scan = Bun.spawn([process.execPath, join(import.meta.dir, "wa.ts"), "--json", "search", "--stdin", "--history"], {
+      stdin: new Blob(['["sample"]']), stdout: "pipe", env: {HOME: home, PATH: ""},
+    });
+    try {
+      const reader = scan.stdout.getReader();
+      const first = new TextDecoder().decode((await reader.read()).value);
+      expect(JSON.parse(first)).toEqual({matches: [{chat: "a@c.us", index: 0}]});
+      release.resolve();
+      let rest = "";
+      for (let part = await reader.read(); !part.done; part = await reader.read()) rest += new TextDecoder().decode(part.value);
+      expect(rest.trim().split("\n").map(line => JSON.parse(line))).toEqual([
+        {matches: [{chat: "stuck@c.us", index: 0}]}, {complete: true, matches: []},
+      ]);
+    } finally {
+      release.resolve();
+      scan.kill();
+      await scan.exited;
+      gateway.stop(true);
+      rmSync(home, {recursive: true, force: true});
+    }
   });
 
   test("a page shorter than the one asked for is the last one", async () => {

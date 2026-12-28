@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -9,7 +9,7 @@ const start = "2020-01-02 12:00:00";
 const seen = "2020-01-02 12:01:00";
 const newer = "2020-01-02 12:02:00";
 
-function fixture() {
+function fixture(keywords = "off") {
   const home = mkdtempSync(join(tmpdir(), "blip-read-"));
   const bin = join(home, "bin");
   const config = join(home, ".config", "blip");
@@ -19,7 +19,7 @@ function fixture() {
     copyFileSync(join(import.meta.dir, "scripts/harness/fixture-bridge"), join(bin, name));
     chmodSync(join(bin, name), 0o700);
   }
-  writeFileSync(join(config, "bridge.conf"), "push_read=off\nspam_keywords=off\n");
+  writeFileSync(join(config, "bridge.conf"), "push_read=off\nspam_keywords=" + keywords + "\n");
   const path = join(state, "state.json");
   writeFileSync(path, JSON.stringify({readMark: start, watermark: start, personAliases: {[alias]: canonical}}));
   function rows(chat: string, stamps: string[] | null) {
@@ -31,13 +31,16 @@ function fixture() {
     const result = Bun.spawnSync([process.execPath, join(import.meta.dir, "collector.ts"), ...args], {
       cwd: home,
       env: {HOME: home, PATH: bin, XDG_RUNTIME_DIR: home,
-        FIXTURE_IMESSAGE: rows(canonical, mac), FIXTURE_WHATSAPP: rows(alias, whatsapp)},
+        FIXTURE_IMESSAGE: rows(canonical, mac), FIXTURE_WHATSAPP: rows(alias, whatsapp),
+        FIXTURE_SCANS: join(home, "scans")},
     });
     expect(result.exitCode).toBe(0);
     const response = JSON.parse(result.stdout.toString());
     expect(response.ok).toBe(true);
     expect(response.persisted).toBe(true);
-    return {response, saved: JSON.parse(readFileSync(path, "utf8"))};
+    const scans = join(home, "scans");
+    return {response, saved: JSON.parse(readFileSync(path, "utf8")),
+      scans: existsSync(scans) ? readFileSync(scans, "utf8").trim().split("\n") : []};
   };
 }
 
@@ -80,4 +83,14 @@ test("a missing alias keeps its own unread count without counting the active mem
   expect(silent.saved.readMarks[alias]).toBeUndefined();
   expect(poll(null, [newer]).saved.unreadCounts).toEqual({[canonical]: 1});
   expect(poll([seen], [newer], newer).response.unread).toBe(0);
+});
+
+test("a keyword scan that one chat keeps failing does not run again on the next poll", () => {
+  const poll = fixture("sample");
+  expect(poll([seen], [seen]).scans).toEqual(["imessage", "whatsapp"]);
+  const {saved, scans} = poll([seen], [newer]);
+  expect(scans).toEqual(["imessage", "whatsapp"]);
+  expect(saved.keywordScans.imessage).toHaveLength(1);
+  expect(saved.scannedKeywords).toEqual([]);
+  expect(Object.keys(saved.keywordMuted)).toEqual(["found@c.us"]);
 });
