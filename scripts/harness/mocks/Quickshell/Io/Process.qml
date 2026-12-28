@@ -8,6 +8,7 @@ Item {
   property var command: []
   property bool automatic: true
   property bool exitFirst: false
+  property bool missing: false
   property string input: ""
   property bool running: false
   property bool stdinEnabled: false
@@ -41,6 +42,7 @@ Item {
   }
   function scriptTail() { return String((command || [])[1] || "").split("/").pop() }
   function write(data) {
+    if (missing) return
     if (!running || !stdinEnabled) throw new Error("stdin is not open")
     input += String(data)
     // names the process so assertions can bind the message text to the SEND's
@@ -49,6 +51,11 @@ Item {
   }
   onRunningChanged: {
     if (!running) return
+    // Quickshell reports a program it cannot start only as no longer running.
+    if (missing) {
+      running = false
+      return
+    }
     input = ""
     started()
     var argv = command || []

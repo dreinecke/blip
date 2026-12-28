@@ -260,6 +260,37 @@ Item {
       compare(view.outbox.queue.length, 0)
     }
 
+    function test_missingSenderFailsItsMessageAndNotTheQueue() {
+      view.openThread(view.threads[0])
+      tryCompare(view, "rendered", true)
+      var sender = Array.from(view.outbox.children).find(child => typeof child.scriptTail === "function")
+      sender.automatic = false
+      sender.missing = true
+      view.composeEditor.text = "first"
+      view.send()
+      tryCompare(view.outbox, "busy", false)
+      compare(view.pendingSends[0].failed, true)
+      compare(view.composeEditor.text, "first")
+      sender.missing = false
+      view.send()
+      compare(sender.input, "first")
+    }
+
+    function test_missingThreadLoaderReportsFailureAndCanRetry() {
+      view.openThread(view.threads[0])
+      tryCompare(view, "rendered", true)
+      var loader = processFor("thread.ts")
+      loader.missing = true
+      view.pushReload()
+      tryCompare(view, "threadState", "failed")
+      verify(view.note.length > 0)
+      loader.missing = false
+      view.pushReload()
+      loader.finish(loader.reply)
+      tryCompare(view, "rendered", true)
+      compare(view.note, "")
+    }
+
     function test_loadWithoutExitCanRetry() {
       view.openThread(view.threads[0])
       var process = processFor("thread.ts")

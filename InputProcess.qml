@@ -8,19 +8,11 @@ Process {
   property int openStreams: 0
   signal jobFinished(int code, int status)
 
-  onRunningChanged: {
-    if (running) {
-      finished = false
-      exitReport = null
-      openStreams = [stdout, stderr].filter(stream => stream && stream.streamFinished).length
-      return
-    }
-    Qt.callLater(function() {
-      if (process.running || process.finished || process.exitReport) return
-      process.finished = true
-      process.jobFinished(-1, 1)
-    })
-  }
+  onRunningChanged: if (!running) Qt.callLater(function() {
+    if (process.running || process.finished || process.exitReport) return
+    process.finished = true
+    process.jobFinished(-1, 1)
+  })
   onExited: function(code, status) {
     exitReport = {code: code, status: status}
     settle()
@@ -49,9 +41,17 @@ Process {
     jobFinished(exitReport.code, exitReport.status)
   }
 
+  // Invariant: Quickshell never says that a missing program is running, so the job begins here.
+  function start() {
+    finished = false
+    exitReport = null
+    openStreams = [stdout, stderr].filter(stream => stream && stream.streamFinished).length
+    running = true
+  }
+
   function startWithInput(payload) {
     stdinEnabled = true
-    running = true
+    start()
     write(payload)
     stdinEnabled = false
   }

@@ -653,7 +653,7 @@ FocusScope {
       // bubbles survive the reload until the Mac has the row.
       threadProc.startWithInput(JSON.stringify(pending))
     } else {
-      threadProc.running = true
+      threadProc.start()
     }
   }
 
