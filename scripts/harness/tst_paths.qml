@@ -114,6 +114,36 @@ Item {
       compare(visibleRows(newest).map(row => row.modelData.text), rows.map(row => row.text))
     }
 
+    function test_loadingFrameCannotStartHistory() {
+      view.openThread(host.threads[1])
+      var rows = history(view.active.chat)
+      finishHistory(rows)
+      verify(view.firstBubble > 0)
+      view.Window.window.frameSwapped()
+      verify(!view.rendered)
+      compare(view.seenTs, "")
+      compare(host.reads, [])
+      tryCompare(view, "rendered", true)
+      compare(host.reads, [{chat: view.active.chat, seen: rows[79].ts}])
+      tryCompare(view, "firstBubble", 0)
+    }
+
+    function test_previousFrameCannotMarkReplacementRead() {
+      view.openThread(host.threads[1])
+      var rows = history(view.active.chat, 3)
+      finishHistory(rows.slice(0, 2), true)
+      tryCompare(view, "rendered", true)
+      view.requestThreadLoad(view.active.chat)
+      finishHistory(rows.slice(1))
+      verify(view.readBoundaryVisible(rows[2].ts))
+      view.Window.window.frameSwapped()
+      compare(host.reads, [])
+      compare(view.seenTs, "")
+      verify(!view.rendered)
+      tryCompare(view, "rendered", true)
+      compare(host.reads, [{chat: view.active.chat, seen: rows[2].ts}])
+    }
+
     function test_leavingBeforeTheFrameCannotMarkReadOrRestoreRows() {
       view.openThread(host.threads[1])
       finishHistory(history(view.active.chat))

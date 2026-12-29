@@ -1693,12 +1693,17 @@ FocusScope {
       firstLoad = false
       Qt.callLater(autoFetchImages)
     }
-    if (rows.length && (changed || !rendered)) setThreadState("painting")
+    if (rows.length && (changed || !rendered)) {
+      setThreadState("painting")
+      threadFrames.waitForSync()
+    }
     seenAfterPaint = seen
     if (rows.length === 0 || rendered) finishSnapshot()
   }
 
   property string seenAfterPaint: ""
+  readonly property var threadWindow: surfaceOpen && inThread && flick.visible ? Window.window : null
+  onThreadWindowChanged: if (threadState === "painting") threadFrames.waitForSync()
   function readBoundaryVisible(seen) {
     for (var index = bubbleRepeater.count - 1; index >= 0; index--) {
       var row = bubbleRepeater.itemAt(index)
@@ -1720,10 +1725,25 @@ FocusScope {
   }
 
   Connections {
-    target: root.Window.window
-    enabled: root.surfaceOpen && root.inThread && flick.visible
-             && (root.threadState === "painting" || root.seenAfterPaint !== "" || root.firstBubble > 0 || flick.anchorRow >= 0)
+    id: threadFrames
+    target: root.threadWindow
+    enabled: root.threadState === "painting" || root.seenAfterPaint !== "" || root.firstBubble > 0 || flick.anchorRow >= 0
+    property var pendingSync: null
+    function waitForSync() {
+      var window = root.threadWindow
+      if (!window) return
+      // Invariant: A swap may belong to a frame already rendering. Subscribe
+      // after installing these rows so an earlier queued sync cannot count.
+      function synchronized() {
+        window.afterSynchronizing.disconnect(synchronized)
+        if (pendingSync === synchronized) pendingSync = null
+      }
+      pendingSync = synchronized
+      window.afterSynchronizing.connect(synchronized)
+      window.update()
+    }
     function onFrameSwapped() {
+      if (pendingSync) return
       if (root.firstBubble === 0) flick.anchorRow = -1
       if (root.threadState === "painting" || root.seenAfterPaint !== "") root.finishSnapshot()
       if (root.firstBubble > 0) Qt.callLater(root.fillOlderBubbles)
