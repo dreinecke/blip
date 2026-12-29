@@ -5,6 +5,15 @@ machine with the Omarchy shell sources and Qt 6 Quick Test. The runner
 builds a private copy and uses Qt's offscreen platform and software renderer. Set
 `QMLTESTRUNNER` to the Qt 6 executable if the default path differs.
 
+To check both render loops offscreen, run these separately.
+
+    QSG_RENDER_LOOP=basic python3 scripts/harness/test-view.py
+    QSG_RENDER_LOOP=threaded python3 scripts/harness/test-view.py
+
+These runs use Qt's null graphics backend and enable `QSG_INFO`. Check for
+`basic render loop` or `threaded render loop` in Qt's log. Use the default
+software renderer for pixel checks.
+
 `tst_paths.qml` drives the list, composer and keyboard shortcuts with clicks
 and keys. `tst_view.qml` also controls the order of bridge replies to test
 switching chats, destroying a window and recovering from failures.

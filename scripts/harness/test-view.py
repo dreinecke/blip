@@ -20,8 +20,10 @@ def main():
         env = dict(LANG="C.UTF-8", HOME=str(root / "home"), XDG_RUNTIME_DIR=directory,
                    QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software",
                    QT_FORCE_STDERR_LOGGING="1", PATH=os.defpath)
-        if "QSG_RENDER_LOOP" in os.environ:
-            env["QSG_RENDER_LOOP"] = os.environ["QSG_RENDER_LOOP"]
+        loop = os.getenv("QSG_RENDER_LOOP")
+        if loop in ("basic", "threaded"):
+            env.update(QT_QUICK_BACKEND="rhi", QSG_RHI_BACKEND="null",
+                       QSG_RENDER_LOOP=loop, QSG_INFO="1")
         return subprocess.run([runner, "-input", str(root), *sys.argv[1:]], env=env).returncode
 
 
