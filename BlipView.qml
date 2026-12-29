@@ -1684,7 +1684,7 @@ FocusScope {
 
     var changed = serialized !== bubblesJson
     if (changed) {
-      flick.anchorRow = -1
+      if (flick.stick || flick.anchorRow >= rows.length) flick.anchorRow = -1
       if (firstLoad) firstBubble = firstBubbleOnScreen(rows, rows.length)
       else if (firstBubble) firstBubble = Math.min(firstBubble, firstBubbleOnScreen(rows, rows.length))
       bubblesJson = serialized

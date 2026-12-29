@@ -250,6 +250,35 @@ Item {
       compare(host.outbox.busy, false)
     }
 
+    function test_reloadAddingOlderRowsKeepsTheVisibleMessageInPlace() {
+      view.openThread(host.threads[1])
+      var rows = history(view.active.chat)
+      var viewport, anchor, position, before, after
+      function reload() {
+        view.scrollConversation(-360)
+        var items = view.bubbleItems()
+        viewport = items[79].parent.parent.parent
+        anchor = items[viewport.anchorRow]
+        position = anchor.mapToItem(viewport, 0, 0).y
+        before = view.firstBubble
+        for (var row of rows) row.time = ""
+        view.requestThreadLoad(view.active.chat)
+        finishHistory(rows)
+        after = view.firstBubble
+      }
+      function firstFrame() {
+        if (!view.rendered) return
+        view.renderedChanged.disconnect(firstFrame)
+        Qt.callLater(reload)
+      }
+      view.renderedChanged.connect(firstFrame)
+      finishHistory(rows)
+      tryVerify(() => after !== undefined && view.rendered)
+      verify(before > after && after > 0)
+      tryVerify(() => view.firstBubble === 0 && view.bubbleItems()[0].height > 0)
+      fuzzyCompare(anchor.mapToItem(viewport, 0, 0).y, position, 1)
+    }
+
     function test_pageBackFasterThanHistoryFills() {
       view.openThread(host.threads[1])
       var rows = history(view.active.chat)
