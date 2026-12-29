@@ -309,6 +309,44 @@ Item {
       compare(host.outbox.busy, false)
     }
 
+    function startHistory(rows) {
+      view.openThread(host.threads[1])
+      worker("thread.ts")
+      tryCompare(view.composeEditor, "activeFocus", true)
+      finishHistory(rows)
+      view.bubbleCursor = rows.length - 1
+      var newest = view.bubbleCursorItem
+      view.clearBubbleCursor()
+      return newest
+    }
+
+    function reload(rows) {
+      view.requestThreadLoad(view.active.chat)
+      finishHistory(rows)
+      tryCompare(view, "rendered", true)
+    }
+
+    function test_sameHeightEditThenScrollAndPicture() {
+      var rows = history(host.threads[1].chat, 12)
+      rows[11].attachments = [{id: "late", name: "photo.png", mime: "image/png"}]
+      var newest = startHistory(rows)
+      tryVerify(() => view.rendered && newest.height > 0)
+      var viewport = newest.parent.parent.parent
+      tryVerify(() => viewport.contentHeight > viewport.height + 120)
+      var height = viewport.contentHeight
+      rows[1].text = "Changed 1"
+      reload(rows)
+      compare(viewport.contentHeight, height)
+      view.scrollConversation(-120)
+      var position = viewport.contentY
+      verify(!viewport.stick)
+      view.attMetrics = {late: {pixelWidth: 180, pixelHeight: 160}}
+      view.attFiles = {late: Qt.resolvedUrl("code.ppm").toString()}
+      tryVerify(() => viewport.contentHeight > height + 120)
+      fuzzyCompare(viewport.contentY, position, 1)
+      verify(!viewport.stick)
+    }
+
     function test_reloadAddingOlderRowsKeepsTheVisibleMessageInPlace() {
       view.openThread(host.threads[1])
       var rows = history(view.active.chat)

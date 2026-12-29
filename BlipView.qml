@@ -3102,7 +3102,9 @@ FocusScope {
           onMovementEnded: stick = atYEnd
           // Invariant: A reload deferred while the user read history fires the moment
           // they return to the bottom.
-          onStickChanged: if (stick && root.pushPending) {
+          onStickChanged: {
+            if (!stick) root.pinToBottom = false
+            if (!stick || !root.pushPending) return
             root.pushPending = false
             Qt.callLater(root.pushReload)
           }
