@@ -11,6 +11,8 @@
   its caption, the list marks that conversation, and only **Send again** sends
   it once more. A draft sent from the panel leaves the window too, and what you
   typed since then stays.
+- **A read receipt near midnight says which night it means**: "Read last night
+  11:40 PM" and "Read yesterday morning 12:20 AM" instead of "Read Yesterday".
 - **Unread counts stay right** while a messenger is offline, when two windows
   show the same conversation, and when a newer message arrives during a reload.
 - **The mute list's keyword scan reads the whole history.** It used to stop at a

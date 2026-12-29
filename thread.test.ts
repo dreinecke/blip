@@ -545,6 +545,18 @@ describe("rich decoration", () => {
     expect(receiptLabel("2026-08-31 16:42:00", today)).toBe("Read 4:42 PM");
   });
 
+  test("receipt from the day before says which night or morning near midnight", () => {
+    expect(receiptLabel("2026-08-30 22:59:59", today)).toBe("Read Yesterday 10:59 PM");
+    expect(receiptLabel("2026-08-30 23:00:00", today)).toBe("Read last night 11:00 PM");
+    expect(receiptLabel("2026-08-30 23:59:59", today)).toBe("Read last night 11:59 PM");
+    expect(receiptLabel("2026-08-30 00:00:00", today)).toBe("Read yesterday morning 12:00 AM");
+    expect(receiptLabel("2026-08-30 00:59:59", today)).toBe("Read yesterday morning 12:59 AM");
+    expect(receiptLabel("2026-08-30 01:00:00", today)).toBe("Read Yesterday 1:00 AM");
+    expect(receiptLabel("2026-08-31 23:40:00", today)).toBe("Read 11:40 PM");
+    expect(receiptLabel("2026-08-29 23:40:00", today)).toBe("Read Aug 29 11:40 PM");
+    expect(receiptLabel("2026-08-30 23:40:00", today, DOTTED)).toBe("Read last night 23:40");
+  });
+
   test("link-preview payload pseudo-attachments are filtered out", () => {
     const out = decorate(
       [msg({

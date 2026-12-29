@@ -459,11 +459,19 @@ export function parsePendingSends(raw: string): PendingSend[] {
   } catch { return []; }
 }
 
-/** "Read 4:42 PM" today, "Read Yesterday 9:03 AM" otherwise. */
+function receiptDay(readAt: string, today: string, formats: typeof DEFAULT_FORMATS): string {
+  const day = dayLabel(readAt, today, formats);
+  if (day !== "Yesterday") return day;
+  const hour = formatStamp(readAt, "HH");
+  if (hour === "23") return "last night";
+  return hour === "00" ? "yesterday morning" : day;
+}
+
+/** "Read 4:42 PM" today, "Read Yesterday 9:03 AM" or "Read last night 11:40 PM" for the day before. */
 export function receiptLabel(readAt: string, today: string, formats = DEFAULT_FORMATS): string {
   const clock = clockLabel(readAt, formats.time);
   if (!clock) return "Read";
-  const day = dayLabel(readAt, today, formats);
+  const day = receiptDay(readAt, today, formats);
   return day === "Today" ? `Read ${clock}` : `Read ${day} ${clock}`;
 }
 
