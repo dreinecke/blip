@@ -6,6 +6,12 @@
   1.5 seconds and now takes 0.06. A message you send shows after 19 ms instead
   of 186, and leaving the search takes 14 ms instead of 444. Only the rows near
   the view are drawn, and nothing is asked for while the window is closed.
+- **A conversation opens about twice as fast.** Enter to readable messages took
+  95 ms and now takes 51, in a conversation of 80 messages. The newest ones come
+  first, and the older ones follow while you look at the end. The first scroll
+  up right after opening waits about 40 ms for the rest.
+- **The newest message stays in sight** when the space for the conversation gets
+  smaller, for example because your draft grows to several lines.
 - **Nothing you send gets lost or goes out twice.** Sending goes on when you
   close the window. A file that did not go out waits in its conversation with
   its caption, the list marks that conversation, and only **Send again** sends

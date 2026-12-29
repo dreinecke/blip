@@ -416,16 +416,55 @@ FocusScope {
   // selection is a TARGET for actions (copy, open, reply), not a scroll state.
   property int bubbleCursor: -1
   property Item bubbleCursorItem: null
+  property int firstBubble: 0
+  readonly property int historyBatchSize: 6
+  readonly property var emptyBubble: ({})
   onBubblesChanged: {
     clearBubbleCursor()
     // Performance: An array model rebuilds every bubble on append. Keep the
     // delegates by index and let each read its current row from bubbles.
-    if (bubbles.length === 0) return
-    if (bubbleSlots.count > bubbles.length)
-      bubbleSlots.remove(bubbles.length, bubbleSlots.count - bubbles.length)
-    var extra = []
-    for (var index = bubbleSlots.count; index < bubbles.length; index++) extra.push({row: index})
-    if (extra.length) bubbleSlots.append(extra)
+    if (bubbles.length) fillBubbleSlots()
+    else firstBubble = 0
+  }
+  function firstBubbleOnScreen(rows) {
+    var space = flick.height || root.height
+    var first = rows.length
+    while (first > 0 && space > 0) {
+      var bubble = rows[--first]
+      space -= fontBodySmall + Style.space(14)
+      if (bubble.time) space -= fontCaption + Style.space(4)
+    }
+    return Math.max(0, first - 1)
+  }
+  function slotsBetween(start, end) {
+    var slots = []
+    for (var row = start; row < end; row++) slots.push({messageIndex: row})
+    return slots
+  }
+  function fillBubbleSlots() {
+    var start = bubbleSlots.count ? bubbleSlots.get(0).messageIndex : firstBubble
+    var end = start + bubbleSlots.count
+    if (end < firstBubble || start >= bubbles.length) {
+      bubbleSlots.clear()
+      start = end = firstBubble
+    }
+    if (end > bubbles.length) bubbleSlots.remove(bubbles.length - start, end - bubbles.length)
+    if (end < bubbles.length) bubbleSlots.append(slotsBetween(end, bubbles.length))
+    if (firstBubble < start) bubbleSlots.insert(0, slotsBetween(firstBubble, start))
+  }
+  function completeHistory() {
+    content.ensurePolished()
+    if (!firstBubble) return
+    var distanceFromEnd = Math.max(0, flick.contentHeight - flick.height - flick.contentY)
+    firstBubble = 0
+    fillBubbleSlots()
+    content.ensurePolished()
+    flick.contentY = Math.max(0, flick.contentHeight - flick.height - distanceFromEnd)
+  }
+  function fillOlderBubbles() {
+    if (!threadWindow || !flick.stick || !firstBubble || threadState === "painting") return
+    firstBubble = Math.max(0, firstBubble - historyBatchSize)
+    fillBubbleSlots()
   }
   property bool pinToBottom: false   // scroll to the newest bubble once layout settles
   property bool bubbleFocused: false // a bubble's TextEdit has focus (text selection in progress)
@@ -526,6 +565,8 @@ FocusScope {
 
   function setThreadState(state, seen, error) {
     if (threadError && note === threadError) note = ""
+    if (state !== "painting" && threadFrames.disconnectSync) threadFrames.disconnectSync()
+    if (state !== "ready") seenAfterPaint = ""
     threadError = error || ""
     seenTs = seen || ""
     threadState = state
@@ -668,6 +709,7 @@ FocusScope {
    *  so the bottom-stick (which gates the deferred push reload) behaves the
    *  same whichever way the reader moves. */
   function scrollConversation(dy) {
+    if (dy < 0) completeHistory()
     var max = Math.max(0, flick.contentHeight - flick.height)
     flick.contentY = Math.max(0, Math.min(max, flick.contentY + dy))
     flick.stick = flick.contentY >= max - 4
@@ -686,7 +728,9 @@ FocusScope {
       leaveBubbles()
       return
     } else {
-      bubbleCursor = Math.max(0, bubbleCursor + dy)
+      var next = Math.max(0, bubbleCursor + dy)
+      if (next < firstBubble) completeHistory()
+      bubbleCursor = next
     }
     revealBubbleCursor()
   }
@@ -696,6 +740,7 @@ FocusScope {
    *  PgDn mirrors it with the bottommost, and past the newest leaves. */
   function pageBubbles(dy) {
     if (bubbles.length === 0) return
+    completeHistory()
     var items = repeaterItems(bubbleRepeater)
     var edge = edgeVisible(flick, items, dy)
     if (edge === bubbleCursor && bubbleCursorItem) {
@@ -1620,16 +1665,73 @@ FocusScope {
 
     var changed = serialized !== bubblesJson
     if (changed) {
+      if (firstLoad) {
+        flick.stick = true
+        firstBubble = firstBubbleOnScreen(rows)
+      } else if (firstBubble) firstBubble = Math.min(firstBubble, firstBubbleOnScreen(rows))
       bubblesJson = serialized
       bubbles = rows
-    }
-    setThreadState("ready", seen)
-    if (changed) {
       pinToBottom = firstLoad || flick.stick
       firstLoad = false
       Qt.callLater(autoFetchImages)
     }
-    markRead(threadRunningChat, seen)
+    if (rows.length && (changed || !rendered)) {
+      setThreadState("painting")
+      threadFrames.waitForSync()
+    }
+    seenAfterPaint = seen
+    if (rows.length === 0 || rendered) finishSnapshot()
+  }
+
+  property string seenAfterPaint: ""
+  readonly property var threadWindow: surfaceOpen && inThread && flick.visible ? Window.window : null
+  onThreadWindowChanged: threadFrames.waitForSync()
+  function readBoundaryVisible(seen) {
+    for (var index = bubbleRepeater.count - 1; index >= 0; index--) {
+      var row = bubbleRepeater.itemAt(index)
+      if (!row.visible || row.y + row.height <= flick.contentY) break
+      if (row.y >= flick.contentY + flick.height) continue
+      if (!row.modelData.pending && row.modelData.ts === seen) return true
+    }
+    return false
+  }
+  function finishSnapshot() {
+    var seen = seenAfterPaint
+    if (seen && !readBoundaryVisible(seen)) {
+      if (!rendered || seenTs) setThreadState("ready")
+      return
+    }
+    seenAfterPaint = ""
+    setThreadState("ready", seen)
+    markRead(String(active.chat), seen)
+  }
+
+  Connections {
+    id: threadFrames
+    target: root.threadWindow
+    enabled: root.threadState === "painting" || root.seenAfterPaint !== "" || root.firstBubble > 0
+    property var disconnectSync: null
+    Component.onDestruction: if (disconnectSync) disconnectSync()
+    function waitForSync() {
+      if (disconnectSync) disconnectSync()
+      var window = root.threadWindow
+      if (!window || !enabled) return
+      // Invariant: A swap may belong to a frame already rendering. Subscribe
+      // after installing these rows so an earlier queued sync cannot count.
+      function disconnect() {
+        if (disconnectSync !== disconnect) return
+        if (window) window.afterSynchronizing.disconnect(disconnect)
+        disconnectSync = null
+      }
+      disconnectSync = disconnect
+      window.afterSynchronizing.connect(disconnect)
+      window.update()
+    }
+    function onFrameSwapped() {
+      if (disconnectSync || !root.threadWindow) return
+      if (root.threadState === "painting" || root.seenAfterPaint !== "") root.finishSnapshot()
+      if (root.firstBubble > 0) Qt.callLater(root.fillOlderBubbles)
+    }
   }
 
   InputProcess {
@@ -2958,28 +3060,39 @@ FocusScope {
           // selecting text in a bubble is; a slightly-moving click on a link
           // became a flick instead of an activation.
           interactive: false
-          ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+          ScrollBar.vertical: ScrollBar {
+            policy: ScrollBar.AsNeeded
+            onPressedChanged: {
+              if (pressed) root.completeHistory()
+              flick.stick = !pressed && flick.atYEnd
+            }
+          }
           // Invariant: stick-to-bottom (BlueFerry's pattern): once pinned, KEEP the
           // view at the bottom through late content growth — async images
           // finishing their decode were pushing the newest bubble below
           // the fold. Scrolling up releases the stick; scrolling back to
           // the end re-arms it.
           property bool stick: false
+          onHeightChanged: if (stick) contentY = Math.max(0, contentHeight - height)
           onContentHeightChanged: {
             if (!root.inThread) return
-            if (root.pinToBottom) {
+            if (root.pinToBottom || stick || contentY >= contentHeight - height) {
               stick = true
               contentY = Math.max(0, contentHeight - height)
               if (!root.loading) root.pinToBottom = false
-            } else if (stick) {
-              contentY = Math.max(0, contentHeight - height)
             }
           }
-          onMovementStarted: stick = false
+          onMovementStarted: { root.completeHistory(); stick = false }
           onMovementEnded: stick = atYEnd
           // Invariant: A reload deferred while the user read history fires the moment
           // they return to the bottom.
-          onStickChanged: if (stick && root.pushPending) {
+          onStickChanged: {
+            if (!stick) {
+              root.pinToBottom = false
+              root.completeHistory()
+              return
+            }
+            if (!root.pushPending) return
             root.pushPending = false
             Qt.callLater(root.pushReload)
           }
@@ -3020,11 +3133,12 @@ FocusScope {
               model: ListModel { id: bubbleSlots }
               delegate: ColumnLayout {
                 id: bubbleRow
-                required property int index
-                readonly property var modelData: root.bubbles[index] || ({})
-                visible: index < root.bubbles.length
+                required property int messageIndex
+                readonly property var modelData: messageIndex >= root.firstBubble && messageIndex < root.bubbles.length
+                                                 ? root.bubbles[messageIndex] : root.emptyBubble
+                visible: modelData !== root.emptyBubble
                 readonly property bool mine: modelData.from_me === true
-                readonly property bool hasCursor: root.bubbleCursor === index
+                readonly property bool hasCursor: root.bubbleCursor === messageIndex
                 onHasCursorChanged: if (hasCursor) root.bubbleCursorItem = bubbleRow
 
                 Layout.fillWidth: true
@@ -3403,6 +3517,7 @@ FocusScope {
                       font.family: root.fontFamily
                       font.pixelSize: root.fontBodySmall
                       onActiveFocusChanged: root.bubbleFocused = activeFocus
+                      onSelectedTextChanged: if (root.firstBubble && selectedText) root.completeHistory()
                       Keys.onEscapePressed: { deselect(); composeField.forceActiveFocus() }
                       // Invariant: Ctrl+C through wl-copy: Qt's own clipboard does not reliably
                       // reach Wayland from a layer-shell popout.
