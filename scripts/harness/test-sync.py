@@ -47,6 +47,12 @@ class FrameSubscriptions(unittest.TestCase):
         self.view.setParentItem(None)
         self.check_subscriptions(0)
 
+    def test_empty_replacement_before_sync(self):
+        self.snapshot(2)
+        self.check_subscriptions(1)
+        self.snapshot(0)
+        self.check_subscriptions(0)
+
     def test_reopen_during_fill(self):
         self.snapshot(80)
         self.signal.emit()

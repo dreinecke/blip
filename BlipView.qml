@@ -578,6 +578,7 @@ FocusScope {
 
   function setThreadState(state, seen, error) {
     if (threadError && note === threadError) note = ""
+    if (state !== "painting" && threadFrames.disconnectSync) threadFrames.disconnectSync()
     if (state !== "ready") seenAfterPaint = ""
     threadError = error || ""
     seenTs = seen || ""
