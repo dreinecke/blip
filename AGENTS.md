@@ -23,6 +23,8 @@ Blip. Read this first; it is short and every line has cost someone an evening.
 - `CLAUDE.md` — architecture map and the invariants (read-marks, group
   sends, the hot-reload IPC zombie, scrolling, window lifecycle). Read it
   before editing `BarWidget.qml`, `BlipView.qml`, or `collector.ts`.
+- `docs/CONTACTS.md`, `docs/WINDOW.md` and `docs/CODES-AND-READ-PUSH.md` — the longer invariants,
+  one subject each. `CLAUDE.md` says when to read which.
 - `docs/SECURITY.md` — threat model and audit findings. `docs/PRIVACY.md` —
   what lands on disk.
 - `bridge/mac/` — the Mac tools (Python, stdlib only). `bridge/linux/blip-shim`

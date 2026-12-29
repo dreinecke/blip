@@ -130,35 +130,10 @@ what it is handed. Keep it that way.
 - **Pass `--` before message text** to `notify-send`. Two documented argv
   exceptions: a toast's preview (the daemon's API) and a link the user CLICKS
   (`xdg-open` and the browser take it as an argument; nothing else opens one).
-- **A security code lives five minutes in BarWidget memory, nowhere else.**
-  `selectCodes()` (collector) spots it; `noteCode()` holds the newest and
-  toasts THAT A CODE ARRIVED — never the digits. Omarchy's daemon persists
-  every displayed toast's body to `~/.local/state/omarchy/notifications/
-  history/`; its `transient` hint only decides whether a DND-silenced one is
-  recorded (Service.qml says so itself). 2.3.3 put the code in the body on
-  the strength of that hint and was wrong. The message's ordinary preview
-  toast is dropped for the same reason;
-  `copycode` hands it to wl-copy via an env var and stdin, `typecode` sends
-  it to the focused window as `send_key_state` events over Hyprland's socket.
-  Never argv. NEVER wtype for this: Hyprland merges a virtual keyboard's keys
-  with the physical modifiers still held from the hotkey, and the digits
-  fired Super+Shift+<digit> binds (found the hard way, 2026-09-04). Never a
-  group, never the self-thread, once per message through the `code:` ring.
-- **A per-thread read push fires on the TRANSITION, not on the poll.** Every
-  poll while a thread is open carries its `readChat` (that is what stops a
-  message landing in the open conversation from flashing unread), so
-  `pushReadArgs` gates `--chat` on `clearedUnread` — did THIS run turn unread
-  into read? Without it the Mac was told once per poll, and each telling opens
-  the conversation there, because aiming Messages' menu at one chat means
-  opening it: five ssh round trips a minute, four of them "nothing unread"
-  (measured 2026-09-08). Consequence to keep in mind: a conversation Blip
-  already considers read but Apple still counts unread is never pushed
-  per-thread; `--all` is what clears those. `push_read` defaults to `all`,
-  which pushes ONLY on the mark-all gesture — reading a thread then leaves the
-  iPhone badge alone, which looks exactly like a broken push, so `status`
-  reports the live policy as `read_push=`. The watcher field beside it is
-  `watch=`; it was called `push=` until 2.4.0 and the collision sent a
-  diagnosis the wrong way.
+- **A security code lives five minutes in BarWidget memory, nowhere else.** No toast shows its
+  digits, it never rides argv, and it is never typed with wtype ([why](docs/CODES-AND-READ-PUSH.md)).
+- **A per-thread read push fires on the TRANSITION, not on the poll**, or the Mac opens the
+  conversation once per poll ([the rules](docs/CODES-AND-READ-PUSH.md)).
 - **No message content in state.json.** `~/.local/state/blip/state.json` holds
   timestamps, counts, opaque SHA-256 toast keys, self-chat ids, and group
   metadata. It is atomic and `0600`; no message bodies are allowed. EXCEPTION
@@ -182,47 +157,9 @@ what it is handed. Keep it that way.
   xdg-open were working the whole time — the tab was on workspace 3.
 - **Only media/pdf/text mimes reach `xdg-open`** (`openableMime`). Anything
   else is saved and named, never launched (audit #10).
-- **One person lives in several Contacts sources** (iCloud, Exchange, On My
-  Mac) under slightly different spellings. That is NOT ambiguity — names
-  (`name_for`) and photos (`cmd_avatar`) treat a collision only WITHIN one
-  source as ambiguous. Got this wrong twice (2.0.0 photos, 1.9.4 names →
-  "Rob T shows as a number").
-  **Phone numbers match the way Contacts matches them.** The last-ten key is
-  exact, tried first, and decides whenever it hits. Only when it finds nothing
-  does the region-aware rule run (`_same_number`): a card saved without a
-  country code gets the Mac's region (`AppleLocale`, via
-  `calling_codes.py`), and two numbers are the same when their calling codes
-  are equal and one national number ends with the other — libphonenumber's
-  SHORT_NSN_MATCH, with a floor of seven digits and one refusal Contacts does
-  not make: a North American card shorter than ten digits has no area code and
-  matches nothing. "123 45 678" is how numbers are saved outside North
-  America; before this, every such person, the owner included, was a bare number.
-  **Sources are RANKED, never counted** (`_source_ranks`, read from
-  `~/Library/Accounts/Accounts4.sqlite`): `0` the local "On My Mac" store,
-  which has no backing account and is what the owner typed; `1` the owner's
-  own iCloud (CardDAV owned by Apple ID settings); `2` every other synced
-  source. The lowest rank offering a name wins outright, and the most common
-  spelling only breaks ties WITHIN a rank. Counting sources equally let a
-  synced directory of thousands rename people by sheer volume. An unreadable
-  Accounts db ranks everything the same, i.e. the old behaviour.
-  `_ab_sources()` returns paths IN RANK ORDER, which is also what makes
-  `cmd_avatar` — "first source with a photo wins" — prefer the owner's
-  picture over a corporate headshot.
-  EXCEPTION on top of that: a Family Sharing child's address book (Screen
-  Time ▸ Manage Contacts) is mirrored to the parent's Mac as its OWN CardDAV
-  store, flagged `isChildDelegate` in the same Accounts db. Contacts.app hides
-  those from All Contacts; `_ab_sources()` drops them entirely, or two sons'
-  "Mom" cards outvote your own "Monica Gamble" for the same number.
-- **Contact review is read-only and separate from configuration.**
-  `ContactReview.qml` opens from a conversation and renders models supplied by
-  `contact-review.ts`. Only candidates, audit, fingerprint, exact-card open, and exact-card details
-  `contact-review.ts`. Only candidates, audit, fingerprint, exact-card open, and exact-card vCard export
-  cross the Mac protocol. Handles and opaque tokens travel on bounded stdin;
-  no display-name choices or appearance preferences are saved. A group offers
-  its participants, never the last speaker as a stand-in for the group.
-  Duplicate scans include named conversations and short codes. The private
-  `audit-cache.json` holds contact summaries only and is reused only after
-  validating the handle-set and current Mac store fingerprints.
+- **One person lives in several Contacts sources**, and that is not ambiguity. Sources are ranked,
+  never counted, and phone numbers match the way Contacts matches them ([the rules](docs/CONTACTS.md)).
+- **Contact review is read-only and separate from configuration** ([what may cross to the Mac](docs/CONTACTS.md)).
 - **Configuration is `bridge.conf` keys, not a settings system.** Blip has one
   config file (`~/.config/blip/bridge.conf`, parsed not sourced) carrying
   `host`, `remote_bin`, `automation`, `ui_font_size`, `ui_font_theme`,
@@ -281,58 +218,16 @@ what it is handed. Keep it that way.
   them read. `imsg` hides them at the source; let one through and it is an
   empty bubble that counts as unread forever. Group names still come from
   rename rows (`cmd_groups` reads the raw table).
-- **The conversation Flickable is `interactive: false`.** An interactive
-  Flickable grabs every drag, and drag IS text selection in a bubble; a
-  slightly-moving click on a link became a flick. Wheel scrolling never
-  needed it (next invariant). Ctrl+C in a bubble goes through `wl-copy`.
-- **Wheel scrolling = `MouseArea.onWheel`, direct 1:1, and INSTRUMENT before
-  tuning.** A `WheelHandler` on the Flickable received ZERO events on this
-  stack (proved by logging after four "fixes" that were placebos — the
-  Flickable's native decaying kinetic path was doing the scrolling the whole
-  time). Omarchy's own panels use `MouseArea.onWheel`; so does Blip now.
-  Never animate wheel scroll (two schemes collapsed under MX Master hi-res
-  event floods). Two other scroll killers, both fixed and both invisible
-  without logging: async image growth ABOVE the viewport cancels wheel motion
-  (chipRow compensates contentY by its own height delta), and model
-  reassignment rebuilds Repeaters and resets scroll (skip identical
-  assignments; restore contentY after a list rebuild). Every writer of the
-  conversation's `contentY` — wheel, arrows, paging, Esc — goes through
-  `scrollConversation()`, the one owner of the bottom-stick that gates the
-  deferred push reload.
-- **The app window is RECREATED on show, never re-mapped.** Quickshell does
-  not re-map a `FloatingWindow` after `visible` has been false once: the
-  property flips true, no client appears (SUPER+M "did nothing", 1.8.3).
-  BarWidget's `ensureWindow()`/`hideWindow()` toggle the Loader's `active`;
-  BlipWindow persists size + was-open in `~/.local/state/blip/window.json`
-  and restores on creation. Do not "simplify" this back to `visible`.
-- **After an Omarchy plugin HOT-RELOAD, `qs ipc` keeps serving the OLD
-  BarWidget.** Proved 2026-08-31 with a build tag (A after reload to B; C
-  after D): the destroyed widget's IpcHandler stays bound to the target,
-  its child objects (Process, Timers) are dead, its window state drifts —
-  "SUPER+M does nothing" after every plugin update. `ipc.enabled=false` in
-  onDestruction does NOT release it; only omarchy-restart-shell does.
-  Therefore: the SUPER+M bind decides from Hyprland's real client list
-  (focused → hl.dsp.window.close, elsewhere → hl.dsp.focus, none → ipc
-  `app`), `ensureWindow()` RECREATES a hidden window (Quickshell never
-  re-maps one), and focus is fired via `Quickshell.execDetached` — a
-  `Process` silently ignores `running=true` on the zombie. Deploy with a
-  restart, never rely on hot-reload for anything IPC.
-- **EXIF orientation is baked at fetch time, and every `Image` sets
-  `autoTransform: true`.** iPhone photos carry rotation as an EXIF tag;
-  `sips` preserves it when converting HEIC, Qt ignores it by default, and imv
-  (Omarchy's default viewer, what `xdg-open` launches) ignores it always —
-  a portrait photo rendered on its side in both places (4032×3024 pixels
-  tagged "Rotate 90 CW"). `fetch.ts` rotates the JPEG losslessly with
-  `jpegtran -copy icc` (libjpeg-turbo, a hard dependency of Qt) before
-  caching, dropping the EXIF block so nothing double-rotates; the QML flag
-  covers files cached before that, and the fall-back when jpegtran fails.
-  Never move this to the Mac side: `sips` cannot auto-orient.
-- **Never let one delegate's implicit width exceed the panel.** A single
-  RowLayout of N attachment chips summed implicit widths and silently
-  stretched the whole conversation column to 2× panel width — every
-  right-aligned element rendered off-panel, invisible, with no QML warning.
-  Attachment chips are one per row for this reason. Debug trick: log
-  `bubbleRow.width` per delegate; 1136 in a 560 panel = this bug.
+- **The conversation Flickable is `interactive: false`**, because a drag is text selection. Every writer
+  of its `contentY` goes through `scrollConversation()`, and wheel scrolling is `MouseArea.onWheel`, never
+  animated ([what was tried](docs/WINDOW.md)).
+- **The app window is RECREATED on show, never re-mapped.** Do not "simplify" this back to `visible`
+  ([why](docs/WINDOW.md)).
+- **After an Omarchy plugin HOT-RELOAD, `qs ipc` keeps serving the OLD BarWidget.** Deploy with a restart,
+  never rely on hot-reload for anything IPC ([what stays behind](docs/WINDOW.md)).
+- **EXIF orientation is baked at fetch time on Linux, and every `Image` sets `autoTransform: true`**
+  ([why](docs/WINDOW.md)).
+- **Never let one delegate's implicit width exceed the panel** ([how it shows](docs/WINDOW.md)).
 
 ## Working on it
 
