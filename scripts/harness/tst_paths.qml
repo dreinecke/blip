@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls
 import QtTest
 import "blip" as Blip
 
@@ -267,8 +268,11 @@ Item {
       view.openThread(host.threads[1])
       var rows = history(view.active.chat)
       finishHistory(rows)
+      var first = view.firstBubble
+      verify(first > 45)
       for (var index = 79; index >= 45; index--) {
         view.moveBubbleCursor(-1)
+        if (index < first) compare(view.firstBubble, 0)
         compare(view.bubbleCursor, index)
         compare(view.bubbleCursorItem.modelData.text, rows[index].text)
       }
@@ -347,33 +351,165 @@ Item {
       verify(!viewport.stick)
     }
 
-    function test_reloadAddingOlderRowsKeepsTheVisibleMessageInPlace() {
-      view.openThread(host.threads[1])
-      var rows = history(view.active.chat)
-      var viewport, anchor, position, before, after
-      function reload() {
-        view.scrollConversation(-360)
-        var items = view.bubbleItems()
-        viewport = items[79].parent.parent.parent
-        anchor = items[viewport.anchorRow]
-        position = anchor.mapToItem(viewport, 0, 0).y
-        before = view.firstBubble
-        for (var row of rows) row.time = ""
-        view.requestThreadLoad(view.active.chat)
-        finishHistory(rows)
-        after = view.firstBubble
+    function firstFrame(rows) {
+      var newest = startHistory(rows)
+      newest.parent.ensurePolished()
+      view.Window.window.afterSynchronizing()
+      view.Window.window.frameSwapped()
+      verify(view.rendered)
+      verify(view.firstBubble > 0)
+      var viewport = newest.parent.parent.parent
+      fuzzyCompare(newest.mapToItem(viewport, 0, newest.height).y, viewport.height, 1)
+      return viewport
+    }
+
+    function test_firstScrollBeforeLayout() {
+      var newest = startHistory(history(host.threads[1].chat))
+      verify(view.firstBubble > 0)
+      view.scrollConversation(-540)
+      var viewport = newest.parent.parent.parent
+      compare(view.firstBubble, 0)
+      fuzzyCompare(viewport.contentHeight - viewport.height - viewport.contentY, 540, 1)
+      tryCompare(view, "rendered", true)
+      fuzzyCompare(newest.mapToItem(viewport, 0, newest.height).y, viewport.height + 540, 1)
+      compare(host.reads, [])
+    }
+
+    function test_firstFrameWheel() {
+      var viewport = firstFrame(history(host.threads[1].chat))
+      mouseWheel(viewport, 40, 100, 0, 120)
+      compare(view.firstBubble, 0)
+      fuzzyCompare(viewport.contentHeight - viewport.height - viewport.contentY, 540, 1)
+      verify(!viewport.stick)
+    }
+
+    function test_scrollBeforeLastBatchLayout() {
+      var viewport = firstFrame(history(host.threads[1].chat))
+      view.bubbleCursor = 79
+      var newest = view.bubbleCursorItem
+      while (view.firstBubble > 0) {
+        var before = view.firstBubble
+        view.fillOlderBubbles()
+        verify(view.firstBubble < before)
+        if (view.firstBubble) newest.parent.ensurePolished()
       }
-      function firstFrame() {
-        if (!view.rendered) return
-        view.renderedChanged.disconnect(firstFrame)
-        Qt.callLater(reload)
-      }
-      view.renderedChanged.connect(firstFrame)
-      finishHistory(rows)
-      tryVerify(() => after !== undefined && view.rendered)
-      verify(before > after && after > 0)
-      tryVerify(() => view.firstBubble === 0 && view.bubbleItems()[0].height > 0)
-      fuzzyCompare(anchor.mapToItem(viewport, 0, 0).y, position, 1)
+      view.scrollConversation(-120)
+      newest.parent.ensurePolished()
+      fuzzyCompare(newest.mapToItem(viewport, 0, newest.height).y, viewport.height + 120, 1)
+    }
+
+    function test_dragScrollbarDuringFill() {
+      var viewport = firstFrame(history(host.threads[1].chat))
+      var bar = viewport.ScrollBar.vertical
+      var x = bar.width / 2
+      var y = bar.height * (bar.position + bar.size / 2)
+      mousePress(bar, x, y)
+      compare(view.firstBubble, 0)
+      mouseMove(bar, x, y / 2)
+      mouseRelease(bar, x, y / 2)
+      verify(!viewport.stick)
+      verify(viewport.contentY < viewport.contentHeight - viewport.height)
+    }
+
+    function test_immediatePageUp() {
+      var newest = startHistory(history(host.threads[1].chat))
+      verify(view.firstBubble > 0)
+      keyClick(Qt.Key_PageUp)
+      compare(view.firstBubble, 0)
+      var viewport = newest.parent.parent.parent
+      var items = visibleRows(newest)
+      var edge = items.find(row => row.y >= viewport.contentY - 1)
+      compare(view.bubbleCursorItem, edge)
+      verify(view.bubbleCursor > 0 && view.bubbleCursor < 79)
+      keyClick(Qt.Key_C, Qt.ControlModifier)
+      var copy = Array.from(view.children).find(child => child.command && child.command[0] === "/usr/bin/wl-copy")
+      verify(copy)
+      compare(copy.input, edge.modelData.text)
+      keyClick(Qt.Key_R, Qt.ControlModifier)
+      compare(view.composeEditor.text, "> " + edge.modelData.text + "\n")
+    }
+
+    function test_selectTextDuringFill() {
+      var rows = history(host.threads[1].chat)
+      var viewport = firstFrame(rows)
+      view.bubbleCursor = 78
+      var row = view.bubbleCursorItem
+      var editor = messageEditor(row)
+      var position = row.mapToItem(viewport, 0, 0).y
+      editor.select(0, 7)
+      compare(view.firstBubble, 0)
+      compare(editor.selectedText, "Message")
+      fuzzyCompare(row.mapToItem(viewport, 0, 0).y, position, 1)
+    }
+
+    function test_pictureDuringFillKeepsNewestVisible() {
+      var rows = history(host.threads[1].chat)
+      rows[78].attachments = [{id: "late", name: "photo.png", mime: "image/png"}]
+      var viewport = firstFrame(rows)
+      view.bubbleCursor = 78
+      var picture = view.bubbleCursorItem
+      var height = picture.height
+      var firstAtGrowth
+      picture.heightChanged.connect(function() {
+        if (picture.height > height + 120 && firstAtGrowth === undefined) firstAtGrowth = view.firstBubble
+      })
+      view.attMetrics = {late: {pixelWidth: 180, pixelHeight: 160}}
+      view.attFiles = {late: Qt.resolvedUrl("code.ppm").toString()}
+      tryVerify(() => firstAtGrowth !== undefined)
+      verify(firstAtGrowth > 0)
+      view.bubbleCursor = 79
+      var newest = view.bubbleCursorItem
+      fuzzyCompare(newest.mapToItem(viewport, 0, newest.height).y, viewport.height, 1)
+      tryCompare(view, "firstBubble", 0)
+      tryVerify(() => visibleRows(newest)[0].height > 0)
+      fuzzyCompare(newest.mapToItem(viewport, 0, newest.height).y, viewport.height, 1)
+    }
+
+    function test_shorterReloadAtEnd() {
+      var rows = history(host.threads[1].chat)
+      var viewport = firstFrame(rows)
+      reload(rows.slice(0, 40))
+      tryCompare(view, "firstBubble", 0)
+      view.bubbleCursor = 39
+      var newest = view.bubbleCursorItem
+      tryVerify(() => visibleRows(newest)[0].height > 0)
+      compare(visibleRows(newest).length, 40)
+      fuzzyCompare(newest.mapToItem(viewport, 0, newest.height).y, viewport.height, 1)
+      verify(viewport.stick)
+    }
+
+    function test_shorterReloadInHistory() {
+      var rows = history(host.threads[1].chat)
+      var viewport = firstFrame(rows)
+      view.scrollConversation(-2000)
+      var position = viewport.contentY
+      view.bubbleCursor = 79
+      var row = visibleRows(view.bubbleCursorItem).find(item => item.y >= position)
+      var offset = row.mapToItem(viewport, 0, 0).y
+      for (var index = 60; index < rows.length; index++) rows[index].time = ""
+      reload(rows.slice(0, 70))
+      verify(position > 0 && position < viewport.contentHeight - viewport.height)
+      fuzzyCompare(viewport.contentY, position, 1)
+      compare(view.firstBubble, 0)
+      verify(!viewport.stick)
+      verify(row.visible && row.y < position + viewport.height)
+      fuzzyCompare(row.mapToItem(viewport, 0, 0).y, offset, 1)
+    }
+
+    function test_shorterReloadPastVisibleRow_data() {
+      return [{tag: "same screen", count: 74}, {tag: "earlier screen", count: 40}, {tag: "fits", count: 4}]
+    }
+
+    function test_shorterReloadPastVisibleRow(data) {
+      var rows = history(host.threads[1].chat)
+      var viewport = firstFrame(rows)
+      view.scrollConversation(-90)
+      verify(!viewport.stick)
+      reload(rows.slice(0, data.count))
+      tryCompare(view, "firstBubble", 0)
+      fuzzyCompare(viewport.contentY, Math.max(0, viewport.contentHeight - viewport.height), 1)
+      verify(viewport.stick)
+      verify(view.readBoundaryVisible(rows[data.count - 1].ts))
     }
 
     function test_pageBackFasterThanHistoryFills() {
