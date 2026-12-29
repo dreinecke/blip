@@ -398,6 +398,28 @@ Item {
       fuzzyCompare(newest.mapToItem(viewport, 0, newest.height).y, viewport.height + 120, 1)
     }
 
+    function test_smallerViewDuringFillKeepsTheNewestInSight() {
+      var viewport = firstFrame(history(host.threads[1].chat))
+      view.bubbleCursor = 79
+      var newest = view.bubbleCursorItem
+      verify(view.firstBubble > 0)
+      var before = viewport.height
+      view.anchors.bottomMargin = 60
+      tryVerify(function() { return viewport.height < before })
+      fuzzyCompare(newest.mapToItem(viewport, 0, newest.height).y, viewport.height, 1)
+      view.scrollConversation(20)
+      verify(viewport.stick)
+      tryCompare(view, "firstBubble", 0)
+      fuzzyCompare(newest.mapToItem(viewport, 0, newest.height).y, viewport.height, 1)
+    }
+
+    function test_leavingTheEndInAnyWayCompletesTheHistory() {
+      var viewport = firstFrame(history(host.threads[1].chat))
+      verify(view.firstBubble > 0)
+      viewport.stick = false
+      compare(view.firstBubble, 0)
+    }
+
     function test_dragScrollbarDuringFill() {
       var viewport = firstFrame(history(host.threads[1].chat))
       var bar = viewport.ScrollBar.vertical

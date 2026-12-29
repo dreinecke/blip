@@ -3073,6 +3073,7 @@ FocusScope {
           // the fold. Scrolling up releases the stick; scrolling back to
           // the end re-arms it.
           property bool stick: false
+          onHeightChanged: if (stick) contentY = Math.max(0, contentHeight - height)
           onContentHeightChanged: {
             if (!root.inThread) return
             if (root.pinToBottom || stick || contentY >= contentHeight - height) {
@@ -3086,8 +3087,12 @@ FocusScope {
           // Invariant: A reload deferred while the user read history fires the moment
           // they return to the bottom.
           onStickChanged: {
-            if (!stick) root.pinToBottom = false
-            if (!stick || !root.pushPending) return
+            if (!stick) {
+              root.pinToBottom = false
+              root.completeHistory()
+              return
+            }
+            if (!root.pushPending) return
             root.pushPending = false
             Qt.callLater(root.pushReload)
           }
