@@ -187,6 +187,65 @@ Item {
       compare(view.seenTs, "")
     }
 
+    function test_reopeningWaitsForANewFrame_data() {
+      return [{tag: "panel"}, {tag: "contact review"}]
+    }
+
+    function test_reopeningWaitsForANewFrame(data) {
+      view.openThread(host.threads[1])
+      var rows = history(view.active.chat, 24)
+      for (var index = 1; index < rows.length; index++) rows[index].pending = true
+      finishHistory(rows)
+      tryCompare(view, "rendered", true)
+      tryCompare(view, "firstBubble", 0)
+      compare(view.seenAfterPaint, rows[0].ts)
+      view.scrollConversation(-10000)
+      verify(view.readBoundaryVisible(rows[0].ts))
+      var review = findChild(view, "blipContactReview")
+      if (data.tag === "panel") view.surfaceOpen = false
+      else review.opened = true
+      compare(view.threadWindow, null)
+      view.Window.window.frameSwapped()
+      compare(host.reads, [])
+      if (data.tag === "panel") view.surfaceOpen = true
+      else review.close()
+      view.Window.window.frameSwapped()
+      compare(host.reads, [])
+      tryCompare(view, "seenTs", rows[0].ts)
+      compare(host.reads, [{chat: view.active.chat, seen: rows[0].ts}])
+    }
+
+    function test_reopeningResumesUnfinishedHistory() {
+      view.openThread(host.threads[1])
+      function hide() {
+        if (!view.rendered) return
+        view.renderedChanged.disconnect(hide)
+        Qt.callLater(() => view.surfaceOpen = false)
+      }
+      view.renderedChanged.connect(hide)
+      finishHistory(history(view.active.chat))
+      tryCompare(view, "surfaceOpen", false)
+      verify(view.firstBubble > 0)
+      view.surfaceOpen = true
+      tryCompare(view, "firstBubble", 0)
+      compare(host.reads.length, 1)
+    }
+
+    function test_replacedAndHiddenSnapshotsIgnoreEarlierSwaps() {
+      view.openThread(host.threads[1])
+      var rows = history(view.active.chat, 3)
+      finishHistory(rows.slice(0, 2))
+      view.requestThreadLoad(view.active.chat)
+      finishHistory(rows)
+      view.surfaceOpen = false
+      view.Window.window.afterSynchronizing()
+      view.surfaceOpen = true
+      view.Window.window.frameSwapped()
+      compare(host.reads, [])
+      tryCompare(view, "rendered", true)
+      compare(host.reads, [{chat: view.active.chat, seen: rows[2].ts}])
+    }
+
     function test_pendingRowsCannotMarkAnUndisplayedMessageRead() {
       view.openThread(host.threads[1])
       var rows = history(view.active.chat)

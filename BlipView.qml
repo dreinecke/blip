@@ -1703,7 +1703,7 @@ FocusScope {
 
   property string seenAfterPaint: ""
   readonly property var threadWindow: surfaceOpen && inThread && flick.visible ? Window.window : null
-  onThreadWindowChanged: if (threadState === "painting") threadFrames.waitForSync()
+  onThreadWindowChanged: threadFrames.waitForSync()
   function readBoundaryVisible(seen) {
     for (var index = bubbleRepeater.count - 1; index >= 0; index--) {
       var row = bubbleRepeater.itemAt(index)
@@ -1728,22 +1728,25 @@ FocusScope {
     id: threadFrames
     target: root.threadWindow
     enabled: root.threadState === "painting" || root.seenAfterPaint !== "" || root.firstBubble > 0 || flick.anchorRow >= 0
-    property var pendingSync: null
+    property var disconnectSync: null
+    Component.onDestruction: if (disconnectSync) disconnectSync()
     function waitForSync() {
+      if (disconnectSync) disconnectSync()
       var window = root.threadWindow
-      if (!window) return
+      if (!window || !enabled) return
       // Invariant: A swap may belong to a frame already rendering. Subscribe
       // after installing these rows so an earlier queued sync cannot count.
-      function synchronized() {
-        window.afterSynchronizing.disconnect(synchronized)
-        if (pendingSync === synchronized) pendingSync = null
+      function disconnect() {
+        if (disconnectSync !== disconnect) return
+        if (window) window.afterSynchronizing.disconnect(disconnect)
+        disconnectSync = null
       }
-      pendingSync = synchronized
-      window.afterSynchronizing.connect(synchronized)
+      disconnectSync = disconnect
+      window.afterSynchronizing.connect(disconnect)
       window.update()
     }
     function onFrameSwapped() {
-      if (pendingSync) return
+      if (disconnectSync || !root.threadWindow) return
       if (root.firstBubble === 0) flick.anchorRow = -1
       if (root.threadState === "painting" || root.seenAfterPaint !== "") root.finishSnapshot()
       if (root.firstBubble > 0) Qt.callLater(root.fillOlderBubbles)

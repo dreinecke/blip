@@ -14,6 +14,9 @@ These runs use Qt's null graphics backend and enable `QSG_INFO`. Check for
 `basic render loop` or `threaded render loop` in Qt's log. Use the default
 software renderer for pixel checks.
 
+With PyQt6, `python3 scripts/harness/test-sync.py` counts the view's
+connections to the window between snapshots, before Qt can draw a frame.
+
 `tst_paths.qml` drives the list, composer and keyboard shortcuts with clicks
 and keys. `tst_view.qml` also controls the order of bridge replies to test
 switching chats, destroying a window and recovering from failures.
