@@ -246,9 +246,12 @@ describe("QML safety invariants", () => {
     expect(widget).not.toContain("property var queued: null");
     const snapshot = qmlFunction("applySnapshot");
     expect(snapshot).toMatch(/if \(snapshot.ok !== true\) \{[^}]*return/);
-    const ready = snapshot.indexOf('setThreadState("ready", seen)');
+    expect(snapshot).toContain('setThreadState("painting")');
+    expect(snapshot).not.toContain("markRead(");
+    const finish = qmlFunction("finishSnapshot");
+    const ready = finish.indexOf('setThreadState("ready", seen)');
     expect(ready).toBeGreaterThan(-1);
-    expect(snapshot.indexOf("markRead(threadRunningChat, seen)")).toBeGreaterThan(ready);
+    expect(finish.indexOf("markRead(String(active.chat), seen)")).toBeGreaterThan(ready);
   });
 
   test("app window routes n, slash, digits, and Esc through catch helpers", () => {
@@ -498,7 +501,7 @@ describe("QML safety invariants", () => {
 
   test("a peeked thread is not read until the reader commits", () => {
     expect(qmlFunction("markRead")).toContain("if (hostWidget && readActive && !peeking) hostWidget.markThreadRead(chat, seen)");
-    expect(qmlFunction("applySnapshot").match(/markRead\(threadRunningChat, seen\)/g)).toHaveLength(1);
+    expect(qmlFunction("finishSnapshot").match(/markRead\(String\(active.chat\), seen\)/g)).toHaveLength(1);
     expect(panel).not.toContain("root.hostWidget.markThreadRead(");
     expect(panel).toContain("onActiveFocusChanged: if (activeFocus) root.commitPeek()");
     expect(qmlFunction("commitPeek")).toContain("if (inThread) markRead(String(active.chat), seenTs)");
@@ -749,7 +752,8 @@ test("the poller skips an empty snapshot and preserves a newer unread", () => {
 
 test("reads require a rendered snapshot and carry its own timestamp", () => {
   expect(panel).toContain('readonly property bool rendered: threadState === "ready"');
-  expect(panel).toContain("markRead(threadRunningChat, seen)");
+  expect(panel).toContain("function onFrameSwapped()");
+  expect(qmlFunction("finishSnapshot")).toContain("!readBoundaryVisible(seen)");
   expect(widget).toContain("s.rendered === true");
   expect(widget).toContain('return s ? String(s.seenTs || "") : ""');
   expect(widget).toContain("function markThreadRead(chat, seen)");

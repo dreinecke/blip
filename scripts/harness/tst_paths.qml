@@ -6,6 +6,15 @@ Item {
   width: 420
   height: 660
   Component {
+    id: appWindow
+    Window {
+      width: 1040
+      height: 720
+      visible: true
+    }
+  }
+
+  Component {
     id: screen
     Blip.BlipView {
       anchors.fill: parent
@@ -46,6 +55,249 @@ Item {
       tryCompare(view, "rendered", true)
       tryCompare(view.composeEditor, "activeFocus", true)
       compare(view.active.chat, host.threads[1].chat)
+    }
+
+    function history(chat, count = 80) {
+      return Array.from({length: count}, (_, index) => ({
+        chat: chat, text: "Message " + index, from_me: index % 2 === 0,
+        ts: "2026-11-14 08:" + String(Math.floor(index / 60)).padStart(2, "0")
+          + ":" + String(index % 60).padStart(2, "0"),
+        day: index % 12 === 0 ? "Monday" : "",
+        groupStart: true, groupEnd: true, time: "8:00 AM"
+      }))
+    }
+
+    function finishHistory(rows, partial = false) {
+      worker("thread.ts").finish(JSON.stringify({ok: true, bubbles: rows, partial: partial}))
+    }
+
+    function visibleRows(row) {
+      return Array.from(row.parent.children).filter(item => item.visible && item.modelData && item.modelData.text)
+    }
+
+    function messageEditor(item) {
+      if (item.selectByMouse && item.readOnly) return item
+      for (var child of item.children) {
+        var editor = messageEditor(child)
+        if (editor) return editor
+      }
+      return null
+    }
+
+    function test_firstFrameContainsNewestMessagesBeforeOlderRows() {
+      keyClick(Qt.Key_Down)
+      keyClick(Qt.Key_Return)
+      var rows = history(view.active.chat)
+      rows[79].pending = true
+      finishHistory(rows)
+      compare(view.bubbles.length, 80)
+      view.bubbleCursor = 79
+      var newest = view.bubbleCursorItem
+      verify(newest && newest.visible)
+      compare(newest.modelData.text, rows[79].text)
+      verify(visibleRows(newest).length < 80)
+      compare(host.reads, [])
+      compare(view.seenTs, "")
+      var firstFrame = []
+      view.renderedChanged.connect(function() {
+        if (view.rendered) firstFrame = visibleRows(newest)
+      })
+      tryCompare(view, "rendered", true)
+      verify(firstFrame.length > 0 && firstFrame.length < rows.length)
+      compare(firstFrame[firstFrame.length - 1], newest)
+      compare(host.reads, [{chat: view.active.chat, seen: rows[78].ts}])
+      var viewport = newest.parent.parent.parent
+      var bottom = newest.mapToItem(viewport, 0, newest.height).y
+      fuzzyCompare(bottom, viewport.height, 1)
+      tryVerify(() => visibleRows(newest).length === 80 && newest.y > 0)
+      fuzzyCompare(newest.mapToItem(viewport, 0, newest.height).y, bottom, 1)
+      compare(visibleRows(newest).map(row => row.modelData.text), rows.map(row => row.text))
+    }
+
+    function test_leavingBeforeTheFrameCannotMarkReadOrRestoreRows() {
+      view.openThread(host.threads[1])
+      finishHistory(history(view.active.chat))
+      view.openThread(host.threads[0])
+      compare(view.active.chat, host.threads[0].chat)
+      var replacement = history(view.active.chat, 2)
+      replacement[1].text = "The other conversation"
+      finishHistory(replacement)
+      tryCompare(view, "rendered", true)
+      compare(host.reads, [{chat: view.active.chat, seen: replacement[1].ts}])
+      view.bubbleCursor = 1
+      compare(visibleRows(view.bubbleCursorItem).map(row => row.modelData.text), replacement.map(row => row.text))
+      compare(view.selectedBubble().text, replacement[1].text)
+    }
+
+    function test_switchByKeyboardDuringFillKeepsTheDraftWithItsChat() {
+      view.openThread(host.threads[1])
+      view.composeEditor.text = "Stay here"
+      finishHistory(history(view.active.chat), true)
+      keyClick(Qt.Key_1, Qt.ControlModifier)
+      compare(view.active.chat, host.threads[0].chat)
+      compare(view.composeEditor.text, "")
+      compare(view.bubbles.length, 0)
+      var rows = history(view.active.chat)
+      finishHistory(rows)
+      tryCompare(view, "rendered", true)
+      view.bubbleCursor = 79
+      tryVerify(() => visibleRows(view.bubbleCursorItem).length === rows.length)
+      verify(visibleRows(view.bubbleCursorItem).every(row => row.modelData.chat === view.active.chat))
+      compare(host.reads, [{chat: view.active.chat, seen: rows[79].ts}])
+      compare(host.draftCache[host.threads[1].chat], "Stay here")
+    }
+
+    function test_hiddenBeforeTheFirstFrameCannotMarkRead() {
+      view.openThread(host.threads[0])
+      finishHistory(history(view.active.chat))
+      view.surfaceOpen = false
+      waitForRendering(view)
+      compare(host.reads, [])
+      verify(!view.rendered)
+      compare(view.seenTs, "")
+    }
+
+    function test_pendingRowsCannotMarkAnUndisplayedMessageRead() {
+      view.openThread(host.threads[1])
+      var rows = history(view.active.chat)
+      for (var index = 50; index < rows.length; index++) rows[index].pending = true
+      finishHistory(rows)
+      tryCompare(view, "rendered", true)
+      compare(host.reads, [])
+      compare(view.seenTs, "")
+      view.bubbleCursor = 79
+      tryVerify(() => visibleRows(view.bubbleCursorItem).length === rows.length && visibleRows(view.bubbleCursorItem)[0].height > 0)
+      compare(host.reads, [])
+      view.bubbleCursor = 49
+      view.revealBubbleCursor()
+      tryCompare(view, "seenTs", rows[49].ts)
+      compare(host.reads, [{chat: view.active.chat, seen: rows[49].ts}])
+    }
+
+    function test_cursorCrossingTheFirstBatchStillQuotesTheHighlightedRow() {
+      view.openThread(host.threads[1])
+      var rows = history(view.active.chat)
+      finishHistory(rows)
+      for (var index = 79; index >= 45; index--) {
+        view.moveBubbleCursor(-1)
+        compare(view.bubbleCursor, index)
+        compare(view.bubbleCursorItem.modelData.text, rows[index].text)
+      }
+      tryCompare(view, "rendered", true)
+      tryCompare(view.composeEditor, "activeFocus", true)
+      keyClick(Qt.Key_R, Qt.ControlModifier)
+      compare(view.composeEditor.text, "> " + rows[45].text + "\n")
+    }
+
+    function test_pageAndQuoteWhileHistoryFills() {
+      view.openThread(host.threads[1])
+      var rows = history(view.active.chat)
+      finishHistory(rows)
+      tryCompare(view.composeEditor, "activeFocus", true)
+      tryCompare(view, "rendered", true)
+      view.scrollConversation(-120)
+      keyClick(Qt.Key_PageUp)
+      var selected = view.bubbleCursorItem
+      verify(selected)
+      var position = selected.mapToItem(view, 0, 0).y
+      var index = view.bubbleCursor
+      verify(index > 0 && index < 79)
+      compare(selected.modelData.text, rows[index].text)
+      var editor = messageEditor(selected)
+      editor.select(0, 7)
+      compare(editor.selectedText, "Message")
+      tryVerify(() => visibleRows(selected).length === rows.length && visibleRows(selected)[0].height > 0)
+      compare(view.bubbleCursorItem, selected)
+      compare(editor.selectedText, "Message")
+      fuzzyCompare(selected.mapToItem(view, 0, 0).y, position, 1)
+      keyClick(Qt.Key_PageUp)
+      verify(view.bubbleCursor < index)
+      for (var page = 0; page < 20 && view.bubbleCursor > 0; page++) keyClick(Qt.Key_PageUp)
+      compare(view.bubbleCursor, 0)
+      compare(view.bubbleCursorItem.modelData.text, rows[0].text)
+      keyClick(Qt.Key_R, Qt.ControlModifier)
+      compare(view.composeEditor.text, "> " + rows[0].text + "\n")
+      compare(host.outbox.busy, false)
+    }
+
+    function test_pageBackFasterThanHistoryFills() {
+      view.openThread(host.threads[1])
+      var rows = history(view.active.chat)
+      var pages = []
+      function pageBack() {
+        for (var page = 0; page < 20 && view.bubbleCursor !== 0; page++) {
+          view.pageBubbles(-1)
+          pages.push(view.bubbleCursor)
+        }
+      }
+      view.renderedChanged.connect(function() {
+        if (view.rendered) Qt.callLater(pageBack)
+      })
+      finishHistory(rows)
+      tryVerify(() => pages.length > 0)
+      verify(pages[0] > 0 && pages[0] < rows.length - 1)
+      for (var page = 1; page < pages.length; page++) verify(pages[page] < pages[page - 1])
+      compare(view.bubbleCursor, 0)
+      compare(view.bubbleCursorItem.modelData.text, rows[0].text)
+    }
+
+    function test_missingAndLatePicturesKeepTheSelectedTextInPlace() {
+      view.openThread(host.threads[1])
+      var rows = history(view.active.chat)
+      rows[68].attachments = [{id: "late", name: "photo.png", mime: "image/png"}]
+      rows[76].attachments = [{id: "missing", name: "absent.png", mime: "image/png"}]
+      finishHistory(rows)
+      tryCompare(view.composeEditor, "activeFocus", true)
+      tryCompare(view, "rendered", true)
+      view.scrollConversation(-90)
+      keyClick(Qt.Key_PageUp)
+      var selected = view.bubbleCursorItem
+      verify(selected)
+      var position = selected.mapToItem(view, 0, 0).y
+      var picture = visibleRows(selected).find(row => row.modelData.text === rows[68].text)
+      verify(picture)
+      var before = picture.height
+      view.attMetrics = {late: {pixelWidth: 180, pixelHeight: 160}}
+      view.attFiles = {late: Qt.resolvedUrl("code.ppm").toString(), missing: ""}
+      tryVerify(() => picture.height > before + 120 && visibleRows(selected)[0].modelData.text === rows[0].text)
+      fuzzyCompare(selected.mapToItem(view, 0, 0).y, position, 1)
+      compare(view.bubbleCursorItem, selected)
+      compare(view.selectedBubble().text, selected.modelData.text)
+    }
+
+    function test_twoWindowsKeepTheirOwnDraftDuringFillAndSend() {
+      view.openThread(host.threads[1])
+      view.composeEditor.text = "First draft"
+      var window = createTemporaryObject(appWindow, parent)
+      var other = createTemporaryObject(screen, window.contentItem,
+                                        {hostWidget: host, splitView: true, readActive: false})
+      verify(other.Window.window !== view.Window.window)
+      other.openThread(host.threads[1])
+      other.composeEditor.text = "Second draft"
+      var rows = history(view.active.chat)
+      var otherWorker = Array.from(other.children).find(child =>
+        child.running && child.scriptTail && child.scriptTail() === "thread.ts")
+      otherWorker.finish(JSON.stringify({ok: true, bubbles: rows}))
+      finishHistory(rows)
+      view.send()
+      var sender = worker("wa.ts")
+      compare(sender.input, "First draft")
+      compare(sender.command[4], host.threads[1].chat)
+      compare(host.outbox.queue, [])
+      compare(view.composeEditor.text, "")
+      compare(other.composeEditor.text, "Second draft")
+      view.bubbleCursor = 80
+      var pending = view.bubbleCursorItem
+      verify(pending && pending.visible)
+      tryVerify(() => visibleRows(pending).length === 81)
+      tryCompare(other, "rendered", true)
+      compare(host.reads, [{chat: view.active.chat, seen: rows[79].ts}])
+      compare(pending.modelData.text, "First draft")
+      verify(pending.modelData.pending)
+      sender.finish("", 69)
+      compare(other.composeEditor.text, "Second draft")
+      compare(host.draftCache[view.active.chat], "Second draft")
+      verify(view.bubbles[80].failed)
     }
 
     function test_clickWritePasteAndSendWithoutLeakingArgv() {

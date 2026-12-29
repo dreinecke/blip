@@ -123,7 +123,7 @@ Item {
       view.pushReload()
       compare(process.running, false)
       tryCompare(process, "running", true)
-      verify(view.rendered)
+      tryCompare(view, "rendered", true)
     }
 
     function test_reattachedFileSurvivesEarlierCompletion() {
@@ -597,13 +597,14 @@ Item {
       var process = processFor("thread.ts")
       var good = process.reply
       process.finish(good)
+      tryCompare(view, "rendered", true)
       var seen = view.seenTs
       view.requestThreadLoad(view.active.chat)
       process.finish("broken")
       verify(!view.rendered)
       view.requestThreadLoad(view.active.chat)
       process.finish(good)
-      verify(view.rendered)
+      tryCompare(view, "rendered", true)
       compare(view.bubbles.length, 2)
       compare(view.note, "")
       compare(view.seenTs, seen)
@@ -624,12 +625,14 @@ Item {
       var snapshot = JSON.parse(process.reply)
       snapshot.partial = true
       process.finish(JSON.stringify(snapshot))
+      tryCompare(view, "rendered", true)
       compare(view.bubbles.length, 2)
       compare(view.seenTs, "")
       compare(view.hostWidget.reads.length, 0)
       view.pushReload()
       tryCompare(process, "running", true)
       process.finish(process.reply)
+      tryCompare(view, "rendered", true)
       compare(view.hostWidget.reads.length, 1)
     }
 
@@ -644,6 +647,7 @@ Item {
       view.hostWidget.online = true
       tryCompare(process, "running", true)
       process.finish(process.reply)
+      tryCompare(view, "rendered", true)
       compare(view.hostWidget.reads.length, 1)
       compare(view.hostWidget.reads[0].seen, view.bubbles[1].ts)
     }
@@ -728,7 +732,7 @@ Item {
       view.pushReload()
       verify(process.running)
       process.finish(process.reply)
-      verify(view.rendered)
+      tryCompare(view, "rendered", true)
     }
 
     function test_duplicateSendIgnoresExistingMessage() {
